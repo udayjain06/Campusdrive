@@ -12,6 +12,7 @@ class Element {
   style = {};
   files: File[] = [];
   handlers: Record<string, (event: { preventDefault: () => void }) => unknown> = {};
+  attributes: Record<string, string> = {};
   classes = new Set(["hidden"]);
   classList = {
     add: (name: string) => this.classes.add(name),
@@ -19,11 +20,15 @@ class Element {
     toggle: (name: string, force: boolean) => force ? this.classes.add(name) : this.classes.delete(name),
   };
   addEventListener(name: string, fn: Element["handlers"][string]) { this.handlers[name] = fn; }
+  getAttribute(name: string) { return this.attributes[name] ?? null; }
+  setAttribute(name: string, value: string) { this.attributes[name] = value; }
+  removeAttribute(name: string) { delete this.attributes[name]; }
   appendChild() {}
   remove() {}
 }
 
-function browser(storage: Map<string, string>, server: { tenant: boolean; fail: boolean; refresh: boolean; quotaError?: boolean }) {
+function browser(storage: Map<string, string>, server: { tenant: boolean; fail: boolean; refresh: boolean; quotaError?: boolean;
+  files?: Array<{ id: string; name: string; mime_type: string }> }) {
   const calls: Array<{ url: string; method?: string; size?: number }> = [];
   const elements = new Map<string, Element>();
   const element = (id: string) => {
@@ -31,6 +36,11 @@ function browser(storage: Map<string, string>, server: { tenant: boolean; fail: 
     return elements.get(id)!;
   };
   const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const tabs = ["files", "activity", "members"].map((name) => {
+    const tab = element(`tab-${name}`);
+    tab.setAttribute("data-dash-tab", name);
+    return tab;
+  });
   const session = (access = "access") => ({
     access_token: access, refresh_token: "refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
   });
@@ -62,13 +72,14 @@ function browser(storage: Map<string, string>, server: { tenant: boolean; fail: 
       server.tenant = true;
       return response({});
     }
-    if (url === "/api/files") return response({ files: [], usage: null });
+    if (url === "/api/files") return response({ files: server.files || [], usage: null });
     if (url.endsWith("/activity")) return response({ activity: [] });
     if (url.endsWith("/members")) return response({ members: [] });
     throw new Error(`Unexpected request: ${url}`);
   };
   vm.runInNewContext(source, {
-    document: { getElementById: element, querySelectorAll: () => [], createElement: () => new Element() },
+    document: { getElementById: element, querySelectorAll: (selector: string) => selector === "[data-dash-tab]" ? tabs : [],
+      createElement: () => new Element() },
     window: { addEventListener() {} },
     localStorage: { getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, val: string) => storage.set(key, val), removeItem: (key: string) => storage.delete(key) },
@@ -81,6 +92,33 @@ function browser(storage: Map<string, string>, server: { tenant: boolean; fail: 
   return { element, submit, click, visible, calls };
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+
+test("workspace navigation and filename search preserve the file library", async () => {
+  const page = browser(new Map([["campusdrive_session", JSON.stringify({ access_token: "access" })]]), {
+    tenant: true, fail: false, refresh: true,
+    files: [
+      { id: "one", name: "Robotics notes.pdf", mime_type: "application/pdf" },
+      { id: "two", name: "Budget <draft>.pdf", mime_type: "application/pdf" },
+    ],
+  });
+  await settle();
+  assert.equal(page.element("file-count").textContent, "2 files");
+  page.element("file-search").value = "budget";
+  await page.element("file-search").handlers.input({ preventDefault() {} });
+  assert.equal(page.element("file-count").textContent, "1 of 2");
+  assert.match(page.element("files-tbody").innerHTML, /Budget &lt;draft&gt;/);
+  assert.doesNotMatch(page.element("files-tbody").innerHTML, /Robotics notes/);
+  assert.match(page.element("files-tbody").innerHTML, /data-action="download"/);
+  await page.click("tab-activity");
+  assert.equal(page.visible("panel-activity"), true);
+  assert.equal(page.visible("upload-card"), false);
+  assert.equal(page.element("dashboard-breadcrumb").textContent, "Activity log");
+  await page.click("tab-members");
+  assert.equal(page.visible("panel-members"), true);
+  await page.click("tab-files");
+  assert.equal(page.visible("panel-files"), true);
+  assert.equal(page.visible("upload-card"), true);
+});
 
 test("signup, onboarding, refresh, logout and existing login", async () => {
   const storage = new Map<string, string>();

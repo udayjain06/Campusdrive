@@ -7,18 +7,28 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-vault" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="4"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol>
+    <symbol id="icon-files" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="icon-activity" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="icon-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v1"/></symbol>
+    <symbol id="icon-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+  </svg>
   <div id="toast-container" aria-live="polite"></div>
 
   <!-- Top Brand Header -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">CD</div>
+        <div class="brand-mark" aria-hidden="true"><svg class="icon"><use href="#icon-vault"/></svg></div>
         <div>
           <span class="brand-name">CampusDrive</span>
           <span class="brand-tag">ABES Multi-Tenant Vault</span>
         </div>
       </div>
+      <div class="workspace-crumb" aria-label="Current view">Workspace <span>/</span> <strong id="dashboard-breadcrumb">All files</strong></div>
       <div id="topbar-actions" class="topbar-actions hidden">
         <div class="user-pill">
           <span id="header-tenant-name" class="tenant-label"></span>
@@ -147,60 +157,62 @@
 
     <!-- Main Dashboard View -->
     <section id="view-dashboard" class="hidden">
-      <!-- Stats Row: Quota Meter + Chart + Owner Invite -->
-      <div class="dash-top-grid">
-        <div class="card quota-card">
-          <div class="card-head">
-            <h2>Storage Quota</h2>
-            <span id="quota-percent-badge" class="badge">0%</span>
-          </div>
-          <div class="progress-track" aria-label="Storage quota usage">
-            <div id="quota-bar-fill" class="progress-fill" style="width: 0%"></div>
-          </div>
-          <div class="quota-numbers">
-            <div><span class="label">Used</span><strong id="quota-used">0 B</strong></div>
-            <div><span class="label">Remaining</span><strong id="quota-remaining">15.00 MB</strong></div>
-            <div><span class="label">Limit</span><strong id="quota-limit">15.00 MB</strong></div>
-          </div>
-          <div class="quota-meta">
-            <span id="meta-files">0 files</span>
-            <span id="meta-versions">0 versions</span>
-            <span id="meta-dedup" class="badge badge-success">0 B saved via dedup</span>
-          </div>
+      <aside class="workspace-sidebar" aria-label="Workspace navigation">
+        <div class="sidebar-brand">
+          <div class="brand-mark" aria-hidden="true"><svg class="icon"><use href="#icon-vault"/></svg></div>
+          <div><span class="brand-name">CampusDrive</span><span class="brand-tag">ABES CLOUD VAULT</span></div>
         </div>
-
-        <div class="card chart-card">
-          <div class="card-head">
-            <h2>Usage Over Time</h2>
-            <span class="muted small">Tenant bytes trend</span>
-          </div>
-          <div id="usage-chart-container" class="chart-box"></div>
+        <div class="workspace-identity">
+          <div id="sidebar-avatar" class="workspace-avatar" aria-hidden="true">W</div>
+          <div><span class="eyebrow">Workspace</span><strong id="sidebar-tenant-name">Workspace</strong></div>
         </div>
+        <div class="sidebar-label">Workspace</div>
+        <nav class="sidebar-nav" aria-label="Dashboard sections">
+          <button class="section-tab active" data-dash-tab="files" type="button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-files"/></svg> All files</button>
+          <button class="section-tab" data-dash-tab="activity" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg> Activity log</button>
+          <button class="section-tab" data-dash-tab="members" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-users"/></svg> Members</button>
+        </nav>
+        <div class="sidebar-storage">
+          <div class="storage-heading"><strong>Storage</strong><span id="sidebar-percent">0%</span></div>
+          <div class="sidebar-track"><div id="sidebar-storage-fill"></div></div>
+          <p id="sidebar-storage-text">Loading usage…</p>
+          <span class="storage-private"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg> Private workspace</span>
+        </div>
+      </aside>
+      <div id="dashboard-hero" class="dashboard-hero">
+        <div class="hero-copy">
+          <div id="hero-eyebrow" class="eyebrow hero-eyebrow">Your private workspace</div>
+          <h1><span id="hero-line-one">Your files,</span><br/><span id="hero-line-two" class="hero-accent">organized.</span></h1>
+          <p id="hero-description">A secure home for your club’s files. Upload, version and share with your workspace.</p>
+        </div>
+        <svg class="hero-art" viewBox="0 0 340 190" role="img" aria-label="Illustration of a private file folder">
+          <defs>
+            <linearGradient id="folder-gradient" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#b8dfac"/><stop offset="1" stop-color="#75b894"/></linearGradient>
+            <linearGradient id="folder-front" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c8e7b9"/><stop offset="1" stop-color="#8ec9a4"/></linearGradient>
+          </defs>
+          <ellipse cx="174" cy="98" rx="145" ry="65" transform="rotate(-17 174 98)" fill="none" stroke="#d4e4d9"/>
+          <ellipse cx="174" cy="98" rx="125" ry="53" transform="rotate(-17 174 98)" fill="none" stroke="#deebe1"/>
+          <g transform="rotate(-7 170 95)">
+            <path d="M103 60a12 12 0 0 1 12-12h38l13 13h59a12 12 0 0 1 12 12v59a12 12 0 0 1-12 12H115a12 12 0 0 1-12-12z" fill="url(#folder-gradient)"/>
+            <path d="M103 77a11 11 0 0 1 11-11h112a11 11 0 0 1 11 11v55a12 12 0 0 1-12 12H115a12 12 0 0 1-12-12z" fill="url(#folder-front)"/>
+            <rect x="121" y="82" width="96" height="42" rx="4" fill="#d9eed0" fill-opacity=".4" stroke="#e5f3dd"/>
+            <path d="M135 95h56m-56 8h45m-45 8h30" stroke="#75a88b" stroke-width="3" stroke-linecap="round"/>
+          </g>
+          <path d="M238 26q2 9 10 12-8 2-10 11-2-9-10-11 8-3 10-12z" fill="#e69972"/>
+          <rect x="23" y="54" width="47" height="22" rx="11" fill="#fff"/><text x="46" y="69" text-anchor="middle" fill="#53766a" font-size="10" font-weight="700">15 MB</text>
+          <rect x="246" y="142" width="79" height="22" rx="11" fill="#fff"/><text x="285" y="157" text-anchor="middle" fill="#53766a" font-size="9" font-weight="700">Private vault</text>
+        </svg>
       </div>
-
-      <!-- Owner Invite Banner -->
-      <div id="invite-card" class="card invite-banner hidden">
-        <div>
-          <strong>Team Invite Code</strong>
-          <p class="muted small">Share this code so members can join <span id="invite-tenant-name"></span>.</p>
-        </div>
-        <div class="invite-controls">
-          <code id="invite-code-display" class="invite-code">—</code>
-          <button id="btn-copy-invite" class="btn btn-secondary btn-sm" type="button">Copy</button>
-          <button id="btn-rotate-invite" class="btn btn-ghost btn-sm" type="button">Rotate</button>
-        </div>
+      <div class="section-tabs dashboard-tools">
+        <button id="btn-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
       </div>
-
       <!-- Upload Card -->
-      <div class="card upload-card">
-        <div class="card-head">
-          <h2>Upload File</h2>
-          <span class="muted small">Allowed: PDF, PNG, JPG, DOCX · <span id="upload-limit-label">Maximum file size 15 MB</span> · Re-uploading the same filename creates a new version (latest 3 kept)</span>
-        </div>
+      <div id="upload-card" class="card upload-card">
         <form id="form-upload" class="upload-row">
           <label id="dropzone" class="dropzone" for="file-input">
             <input type="file" id="file-input" accept=".pdf,.png,.jpg,.jpeg,.docx" />
-            <span id="dropzone-text">Choose a file or drag &amp; drop it here</span>
+            <span class="upload-icon"><svg class="icon" aria-hidden="true"><use href="#icon-upload"/></svg></span>
+            <span class="dropzone-copy"><strong id="dropzone-text">Choose a file or drag &amp; drop it here</strong><span>PDF, PNG, JPG or DOCX · <span id="upload-limit-label">Maximum file size 15 MB</span> · Same name creates a version</span></span>
           </label>
           <button id="btn-upload" class="btn btn-primary" type="submit" disabled>Upload to Vault</button>
         </form>
@@ -209,15 +221,12 @@
       </div>
 
       <!-- Dashboard Tabs -->
-      <div class="section-tabs">
-        <button class="section-tab active" data-dash-tab="files" type="button">Files</button>
-        <button class="section-tab" data-dash-tab="activity" type="button">Activity Log</button>
-        <button class="section-tab" data-dash-tab="members" type="button">Members</button>
-        <button id="btn-refresh" class="btn btn-ghost btn-sm ml-auto" type="button">Refresh</button>
-      </div>
-
       <!-- Files Table -->
       <div id="panel-files" class="card table-card">
+        <div class="table-heading">
+          <div><div class="eyebrow">File library</div><h2>Workspace files <span id="file-count" class="badge">0 files</span></h2></div>
+          <label class="file-search" for="file-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Search files by name</span><input id="file-search" type="search" placeholder="Find a file"></label>
+        </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -274,6 +283,52 @@
             </tbody>
           </table>
         </div>
+      </div>
+      <div id="dashboard-overview">
+      <!-- Stats Row: Quota Meter + Chart + Owner Invite -->
+      <div class="dash-top-grid">
+        <div class="card quota-card">
+          <div class="card-head">
+            <h2>Storage Quota</h2>
+            <span id="quota-percent-badge" class="badge">0%</span>
+          </div>
+          <div class="progress-track" aria-label="Storage quota usage">
+            <div id="quota-bar-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="quota-numbers">
+            <div><span class="label">Used</span><strong id="quota-used">0 B</strong></div>
+            <div><span class="label">Remaining</span><strong id="quota-remaining">15.00 MB</strong></div>
+            <div><span class="label">Limit</span><strong id="quota-limit">15.00 MB</strong></div>
+          </div>
+          <div class="quota-meta">
+            <span id="meta-files">0 files</span>
+            <span id="meta-versions">0 versions</span>
+            <span id="meta-dedup" class="badge badge-success">0 B saved via dedup</span>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-head">
+            <h2>Usage Over Time</h2>
+            <span class="muted small">Tenant bytes trend</span>
+          </div>
+          <div id="usage-chart-container" class="chart-box"></div>
+        </div>
+      </div>
+
+      <!-- Owner Invite Banner -->
+      <div id="invite-card" class="card invite-banner hidden">
+        <div>
+          <strong>Team Invite Code</strong>
+          <p class="muted small">Share this code so members can join <span id="invite-tenant-name"></span>.</p>
+        </div>
+        <div class="invite-controls">
+          <code id="invite-code-display" class="invite-code">—</code>
+          <button id="btn-copy-invite" class="btn btn-secondary btn-sm" type="button">Copy</button>
+          <button id="btn-rotate-invite" class="btn btn-ghost btn-sm" type="button">Rotate</button>
+        </div>
+      </div>
+
       </div>
     </section>
   </main>

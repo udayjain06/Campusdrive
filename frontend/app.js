@@ -255,6 +255,8 @@
       }
 
       $("header-tenant-name").textContent = state.tenant.name;
+      $("sidebar-tenant-name").textContent = state.tenant.name;
+      $("sidebar-avatar").textContent = String(state.tenant.name || "W").trim().charAt(0).toUpperCase() || "W";
       $("header-role-badge").textContent = state.role;
       $("header-role-badge").classList.remove("hidden");
 
@@ -301,6 +303,8 @@
     state.files = [];
     state.selectedFile = null;
     $("topbar-actions").classList.add("hidden");
+    $("file-search").value = "";
+    setDashboardTab("files");
     showOnly("view-auth");
   }
 
@@ -333,6 +337,9 @@
     if (!usage) return;
     const pct = Math.min(100, Math.max(0, Number(usage.percent_used || 0)));
     $("quota-percent-badge").textContent = `${pct}%`;
+    $("sidebar-percent").textContent = `${pct}%`;
+    $("sidebar-storage-fill").style.width = `${pct}%`;
+    $("sidebar-storage-text").textContent = `${formatBytes(usage.used_bytes)} of ${formatBytes(usage.quota_bytes)} used`;
     const fill = $("quota-bar-fill");
     fill.style.width = `${pct}%`;
     fill.classList.toggle("warn", pct >= 70 && pct < 90);
@@ -391,13 +398,13 @@
       <svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Tenant storage usage chart">
         <defs>
           <linearGradient id="cdGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#2563eb" stop-opacity="0.28"/>
-            <stop offset="100%" stop-color="#2563eb" stop-opacity="0.02"/>
+            <stop offset="0%" stop-color="#176c62" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="#176c62" stop-opacity="0.02"/>
           </linearGradient>
         </defs>
         <line x1="${padX}" y1="${padY + plotH}" x2="${w - padX}" y2="${padY + plotH}" stroke="#cbd5e1" stroke-width="1"/>
         <path d="${areaPath}" fill="url(#cdGrad)" />
-        <path d="${linePath}" fill="none" stroke="#1d4ed8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="${linePath}" fill="none" stroke="#176c62" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
         ${circles}
       </svg>
     `;
@@ -413,31 +420,45 @@
 
   function renderFiles(files) {
     const tbody = $("files-tbody");
+    const query = $("file-search").value.trim().toLowerCase();
+    const filtered = files.filter((f) => String(f.name).toLowerCase().includes(query));
+    $("file-count").textContent = query
+      ? `${filtered.length} of ${files.length}`
+      : `${files.length} file${files.length === 1 ? "" : "s"}`;
+    if (files.length && !filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">No files match your search.</td></tr>`;
+      return;
+    }
     if (!files.length) {
       tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">No files uploaded yet. Upload a PDF, PNG, JPG, or DOCX above.</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = files
+    tbody.innerHTML = filtered
       .map((f) => {
+        const typeLabel = ({ "application/pdf": "PDF", "image/png": "PNG", "image/jpeg": "JPG",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX" })[f.mime_type] || "FILE";
         const previewBtn = canPreview(f.mime_type)
           ? `<button class="btn btn-ghost btn-sm" data-action="preview" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}" data-mime="${escapeHtml(f.mime_type)}">Preview</button>`
           : "";
         return `
           <tr>
-            <td><strong>${escapeHtml(f.name)}</strong></td>
+            <td><div class="file-name-cell"><span class="file-icon" aria-hidden="true">${typeLabel}</span><strong>${escapeHtml(f.name)}</strong></div></td>
             <td><span class="badge">v${f.latest_version_number}</span> <span class="muted small">(${f.version_count} kept)</span></td>
             <td>${formatBytes(f.size_bytes)}</td>
             <td class="muted">${escapeHtml(f.uploaded_by_email)}</td>
             <td class="muted small">${escapeHtml(formatDate(f.updated_at))}</td>
             <td>
-              <div class="actions-cell">
+              <details class="file-actions">
+                <summary aria-label="Actions for ${escapeHtml(f.name)}">Actions</summary>
+                <div class="file-action-menu">
                 ${previewBtn}
                 <button class="btn btn-secondary btn-sm" data-action="download" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}">Download</button>
                 <button class="btn btn-ghost btn-sm" data-action="versions" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}">Versions</button>
                 <button class="btn btn-ghost btn-sm" data-action="share" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}">Share</button>
                 <button class="btn btn-danger btn-sm" data-action="delete" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}">Delete</button>
-              </div>
+                </div>
+              </details>
             </td>
           </tr>
         `;
@@ -647,6 +668,30 @@
     }
   }
 
+  function setDashboardTab(target) {
+    document.querySelectorAll("[data-dash-tab]").forEach((btn) => {
+      const active = btn.getAttribute("data-dash-tab") === target;
+      btn.classList.toggle("active", active);
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+    $("panel-files").classList.toggle("hidden", target !== "files");
+    $("panel-activity").classList.toggle("hidden", target !== "activity");
+    $("panel-members").classList.toggle("hidden", target !== "members");
+    $("upload-card").classList.toggle("hidden", target !== "files");
+    $("dashboard-overview").classList.toggle("hidden", target !== "files");
+    $("dashboard-hero").classList.toggle("section-mode", target !== "files");
+    const copy = {
+      files: ["Your private workspace", "Your files,", "organized.", "A secure home for your club’s files. Upload, version and share with your workspace.", "All files"],
+      activity: ["Workspace history", "Activity", "log.", "Review recent actions in your workspace.", "Activity log"],
+      members: ["Workspace access", "Team", "members.", "See the people who have access to this workspace.", "Members"],
+    }[target];
+    if (copy) {
+      ["hero-eyebrow", "hero-line-one", "hero-line-two", "hero-description", "dashboard-breadcrumb"]
+        .forEach((id, index) => { $(id).textContent = copy[index]; });
+    }
+  }
+
   // --- Event Wiring ---
   function bindEvents() {
     // Auth tabs
@@ -665,12 +710,7 @@
     document.querySelectorAll("[data-dash-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const target = btn.getAttribute("data-dash-tab");
-        document
-          .querySelectorAll("[data-dash-tab]")
-          .forEach((b) => b.classList.toggle("active", b === btn));
-        $("panel-files").classList.toggle("hidden", target !== "files");
-        $("panel-activity").classList.toggle("hidden", target !== "activity");
-        $("panel-members").classList.toggle("hidden", target !== "members");
+        setDashboardTab(target);
       });
     });
 
@@ -893,11 +933,20 @@
 
     // Refresh
     $("btn-refresh").addEventListener("click", refreshDashboard);
+    $("file-search").addEventListener("input", () => renderFiles(state.files));
+
+    window.addEventListener("click", (e) => {
+      document.querySelectorAll(".file-actions[open]").forEach((menu) => {
+        if (!menu.contains(e.target)) menu.open = false;
+      });
+    });
 
     // Delegated table actions
     $("files-tbody").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-action]");
       if (!btn) return;
+      const menu = btn.closest(".file-actions");
+      if (menu) menu.open = false;
       const action = btn.getAttribute("data-action");
       const id = btn.getAttribute("data-id");
       const name = btn.getAttribute("data-name");
