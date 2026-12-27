@@ -53,7 +53,7 @@ Install Node.js 22 and run `npm install`. Copy `.env.example` to `.env.local` an
 - `SUPABASE_STORAGE_BUCKET` — `campusdrive-files`
 - `VERCEL_GIT_COMMIT_SHA` — provided by Vercel in deployment
 
-Use `vercel dev` for local development. Never commit environment values. For a fresh isolated Supabase project, apply [schema.sql](supabase/schema.sql) followed by the migrations in filename order. Existing installations require review of the applicable migrations. The decimal quota migration is local and has not been applied to production. Production application requires separate authorization and deadline review.
+Use `vercel dev` for local development. Never commit environment values. For a fresh isolated Supabase project, apply [schema.sql](supabase/schema.sql) followed by the migrations in filename order. Existing installations require review of the applicable migrations. Production application of the decimal quota migration has not been verified and requires separate authorization and deadline review.
 
 Run `npm run typecheck`, `npm run lint`, `npm test` and `npm run build` for local checks. Tests use local mocks and an in-memory PostgreSQL instance.
 
@@ -97,10 +97,11 @@ All endpoints marked Bearer require a valid Supabase access token.
 - [Live frontend](https://campusdrive-one.vercel.app/)
 - [Backend health](https://campusdrive-one.vercel.app/health)
 - [Public GitHub repository](https://github.com/udayjain06/Campusdrive)
-- Demo video — pending recording and upload of a 2–3 minute video.
+- [Open or download the 2:57 demo video (MP4)](https://raw.githubusercontent.com/udayjain06/Campusdrive/main/demo-video/CampusDrive-demo.mp4)
+- [Demo video in the repository](demo-video/CampusDrive-demo.mp4) — a narrated local screen recording using simulated workspace data.
 
 ## 8. Declaration and AI tools
 
 The project was previously declared as individual work. The student must confirm the final declaration and be able to explain the code during the viva.
 
-AI tools declared during development include Antigravity for scaffolding, TypeScript, SQL and documentation. OpenAI Codex assisted with the local submission changes, tests, documentation and architecture diagram.
+AI tools declared during development include Antigravity for scaffolding, TypeScript, SQL and documentation. OpenAI Codex assisted with submission changes, tests, documentation, the architecture diagram, UI updates and the screen demo. The demo uses synthetic English narration.
