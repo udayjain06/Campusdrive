@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CampusDrive — Multi-Tenant File Vault</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="toast-container" aria-live="polite"></div>
+
+  <!-- Top Brand Header -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">CD</div>
+        <div>
+          <span class="brand-name">CampusDrive</span>
+          <span class="brand-tag">ABES Multi-Tenant Vault</span>
+        </div>
+      </div>
+      <div id="topbar-actions" class="topbar-actions hidden">
+        <div class="user-pill">
+          <span id="header-tenant-name" class="tenant-label"></span>
+          <span id="header-role-badge" class="badge badge-role"></span>
+          <span id="header-user-email" class="user-email"></span>
+        </div>
+        <button id="btn-logout" class="btn btn-ghost btn-sm" type="button">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Loading View -->
+    <section id="view-loading" class="center-panel">
+      <div class="spinner"></div>
+      <p class="muted">Loading CampusDrive…</p>
+    </section>
+
+    <!-- Unconfigured Banner -->
+    <section id="view-unconfigured" class="card narrow hidden">
+      <h1>Configuration Required</h1>
+      <p class="muted">
+        The backend has not been configured with Supabase environment variables yet.
+        Set <code>SUPABASE_URL</code>, <code>SUPABASE_ANON_KEY</code>, and
+        <code>SUPABASE_SERVICE_ROLE_KEY</code> in your environment (see <code>.env.example</code>).
+      </p>
+    </section>
+
+    <!-- Auth View -->
+    <section id="view-auth" class="auth-wrapper hidden">
+      <div class="auth-intro">
+        <h1>One vault.<br />Private space for every ABES club.</h1>
+        <p class="lead">
+          Tenant-isolated cloud storage with a 15 MB quota, automatic versioning (last 3 kept),
+          deduplication, activity logs, and 10-minute expiring share links.
+        </p>
+        <div class="spec-grid">
+          <div class="spec-item"><strong>15 MB</strong><span>Quota per tenant</span></div>
+          <div class="spec-item"><strong>10 min</strong><span>Share link expiry</span></div>
+          <div class="spec-item"><strong>3 versions</strong><span>Retained per file</span></div>
+          <div class="spec-item"><strong>PDF / PNG / JPG / DOCX</strong><span>Allowed types</span></div>
+        </div>
+      </div>
+
+      <div class="card auth-card">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-auth-tab="signin" type="button">Sign in</button>
+          <button class="tab" data-auth-tab="signup" type="button">Create account</button>
+        </div>
+
+        <form id="form-signin" class="form-stack">
+          <label>
+            Email
+            <input type="email" id="signin-email" required placeholder="you@abes.ac.in" autocomplete="email" />
+          </label>
+          <label>
+            Password
+            <input type="password" id="signin-password" required placeholder="Your password" autocomplete="current-password" />
+          </label>
+          <div id="signin-error" class="form-error hidden"></div>
+          <button class="btn btn-primary" type="submit">Sign in</button>
+        </form>
+
+        <form id="form-signup" class="form-stack hidden">
+          <label>
+            Full name
+            <input type="text" id="signup-name" required placeholder="Your full name" autocomplete="name" />
+          </label>
+          <label>
+            Email
+            <input type="email" id="signup-email" required placeholder="you@abes.ac.in" autocomplete="email" />
+          </label>
+          <label>
+            Password (min 6 characters)
+            <input type="password" id="signup-password" required minlength="6" placeholder="Create a password" autocomplete="new-password" />
+          </label>
+          <div id="signup-error" class="form-error hidden"></div>
+          <div id="signup-success" class="form-success hidden"></div>
+          <button class="btn btn-primary" type="submit">Create account</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Tenant Onboarding View -->
+    <section id="view-onboarding" class="onboarding-wrapper hidden">
+      <div class="section-head center">
+        <h1>Welcome to CampusDrive</h1>
+        <p class="muted">Create a new club or department workspace, or join an existing one with an invite code.</p>
+      </div>
+      <div class="two-col">
+        <div class="card">
+          <h2>Create a Tenant</h2>
+          <p class="muted small">You will become the <strong>owner</strong> and receive an invite code to share with members.</p>
+          <form id="form-create-tenant" class="form-stack">
+            <label>
+              Club / Department name
+              <input type="text" id="create-tenant-name" required minlength="2" maxlength="80" placeholder="e.g. CSE Coding Club" />
+            </label>
+            <div id="create-tenant-error" class="form-error hidden"></div>
+            <button class="btn btn-primary" type="submit">Create Workspace</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Join with Invite Code</h2>
+          <p class="muted small">Enter the code provided by your workspace owner to join as a <strong>member</strong>.</p>
+          <form id="form-join-tenant" class="form-stack">
+            <label>
+              Invite code
+              <input type="text" id="join-invite-code" required placeholder="CD-XXXX-XXXX" />
+            </label>
+            <div id="join-tenant-error" class="form-error hidden"></div>
+            <button class="btn btn-secondary" type="submit">Join Workspace</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Dashboard View -->
+    <section id="view-dashboard" class="hidden">
+      <!-- Stats Row: Quota Meter + Chart + Owner Invite -->
+      <div class="dash-top-grid">
+        <div class="card quota-card">
+          <div class="card-head">
+            <h2>Storage Quota</h2>
+            <span id="quota-percent-badge" class="badge">0%</span>
+          </div>
+          <div class="progress-track" aria-label="Storage quota usage">
+            <div id="quota-bar-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="quota-numbers">
+            <div><span class="label">Used</span><strong id="quota-used">0 B</strong></div>
+            <div><span class="label">Remaining</span><strong id="quota-remaining">15.00 MB</strong></div>
+            <div><span class="label">Limit</span><strong id="quota-limit">15.00 MB</strong></div>
+          </div>
+          <div class="quota-meta">
+            <span id="meta-files">0 files</span>
+            <span id="meta-versions">0 versions</span>
+            <span id="meta-dedup" class="badge badge-success">0 B saved via dedup</span>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-head">
+            <h2>Usage Over Time</h2>
+            <span class="muted small">Tenant bytes trend</span>
+          </div>
+          <div id="usage-chart-container" class="chart-box"></div>
+        </div>
+      </div>
+
+      <!-- Owner Invite Banner -->
+      <div id="invite-card" class="card invite-banner hidden">
+        <div>
+          <strong>Team Invite Code</strong>
+          <p class="muted small">Share this code so members can join <span id="invite-tenant-name"></span>.</p>
+        </div>
+        <div class="invite-controls">
+          <code id="invite-code-display" class="invite-code">—</code>
+          <button id="btn-copy-invite" class="btn btn-secondary btn-sm" type="button">Copy</button>
+          <button id="btn-rotate-invite" class="btn btn-ghost btn-sm" type="button">Rotate</button>
+        </div>
+      </div>
+
+      <!-- Upload Card -->
+      <div class="card upload-card">
+        <div class="card-head">
+          <h2>Upload File</h2>
+          <span class="muted small">Allowed: PDF, PNG, JPG, DOCX · Re-uploading the same filename creates a new version (latest 3 kept)</span>
+        </div>
+        <form id="form-upload" class="upload-row">
+          <label id="dropzone" class="dropzone" for="file-input">
+            <input type="file" id="file-input" accept=".pdf,.png,.jpg,.jpeg,.docx" />
+            <span id="dropzone-text">Choose a file or drag &amp; drop it here</span>
+          </label>
+          <button id="btn-upload" class="btn btn-primary" type="submit" disabled>Upload to Vault</button>
+        </form>
+        <div id="upload-error" class="form-error hidden"></div>
+        <div id="upload-status" class="form-success hidden"></div>
+      </div>
+
+      <!-- Dashboard Tabs -->
+      <div class="section-tabs">
+        <button class="section-tab active" data-dash-tab="files" type="button">Files</button>
+        <button class="section-tab" data-dash-tab="activity" type="button">Activity Log</button>
+        <button class="section-tab" data-dash-tab="members" type="button">Members</button>
+        <button id="btn-refresh" class="btn btn-ghost btn-sm ml-auto" type="button">Refresh</button>
+      </div>
+
+      <!-- Files Table -->
+      <div id="panel-files" class="card table-card">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>File Name</th>
+                <th>Version</th>
+                <th>Size</th>
+                <th>Uploaded By</th>
+                <th>Updated</th>
+                <th class="right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="files-tbody">
+              <tr><td colspan="6" class="empty-cell">No files uploaded yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Activity Log -->
+      <div id="panel-activity" class="card table-card hidden">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Action</th>
+                <th>File</th>
+                <th>User</th>
+                <th>Details</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="activity-tbody">
+              <tr><td colspan="5" class="empty-cell">No activity recorded yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Members -->
+      <div id="panel-members" class="card table-card hidden">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>Joined</th>
+              </tr>
+            </thead>
+            <tbody id="members-tbody">
+              <tr><td colspan="4" class="empty-cell">Loading members…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal: Versions -->
+  <div id="modal-versions" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-versions-title">
+    <div class="modal-backdrop" data-close-modal="modal-versions"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="modal-versions-title">Version History</h3>
+        <button class="btn-close" data-close-modal="modal-versions" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p class="muted small" id="modal-versions-subtitle"></p>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Version</th>
+              <th>Size</th>
+              <th>Uploaded By</th>
+              <th>Created</th>
+              <th class="right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="versions-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Share Link -->
+  <div id="modal-share" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-share-title">
+    <div class="modal-backdrop" data-close-modal="modal-share"></div>
+    <div class="modal-box modal-sm">
+      <div class="modal-head">
+        <h3 id="modal-share-title">Expiring Share Link</h3>
+        <button class="btn-close" data-close-modal="modal-share" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p class="muted small">Anyone with this link can download <strong id="share-file-name"></strong> until it expires (10 minutes).</p>
+      <div class="share-box">
+        <input id="share-url-input" type="text" readonly />
+        <button id="btn-copy-share" class="btn btn-primary btn-sm" type="button">Copy Link</button>
+      </div>
+      <p class="small muted">Expires at: <strong id="share-expires-at"></strong> (<span id="share-countdown"></span>)</p>
+    </div>
+  </div>
+
+  <!-- Modal: File Preview -->
+  <div id="modal-preview" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-preview-title">
+    <div class="modal-backdrop" data-close-modal="modal-preview"></div>
+    <div class="modal-box modal-lg">
+      <div class="modal-head">
+        <h3 id="modal-preview-title">Preview</h3>
+        <button class="btn-close" data-close-modal="modal-preview" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="preview-body" class="preview-body"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
