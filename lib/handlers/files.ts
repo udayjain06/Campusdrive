@@ -117,7 +117,7 @@ export async function saveUpload(
   if (!typeCheck.allowed) throw new HttpError(400, `File type not allowed. Allowed types: ${CONFIG.allowedTypesLabel}.`);
   const sizeBytes = upload.buffer.length;
   if (!sizeBytes) throw new HttpError(400, "Cannot upload an empty file.");
-  if (sizeBytes > CONFIG.maxUploadBytes) throw new HttpError(413, "File exceeds the 15 MiB upload limit.");
+  if (sizeBytes > CONFIG.maxUploadBytes) throw new HttpError(413, "File exceeds the 15 MB upload limit.");
   if (!matchesFileSignature(upload.buffer, typeCheck.ext)) {
     throw new HttpError(400, "The file contents do not match its extension.");
   }
@@ -137,7 +137,21 @@ export async function saveUpload(
     if (error?.code && /^[0-9A-Z]{5}$/.test(error.code)) {
       await db.storage.from(CONFIG.storageBucket).remove([path]);
     }
-    if (error?.message.includes("quota_exceeded")) throw new HttpError(413, "Workspace storage quota exceeded.");
+    if (error?.message.includes("quota_exceeded")) {
+      // The registration transaction supplies the values from its locked quota check.
+      let details: Record<string, unknown> | undefined;
+      try {
+        const parsed = JSON.parse(error.details || "null");
+        if (parsed && ["used_bytes", "requested_bytes", "remaining_bytes", "quota_bytes"]
+          .every((key) => Number.isSafeInteger(parsed[key]) && parsed[key] >= 0)) details = parsed;
+      } catch { /* Older database functions may omit structured details. */ }
+      if (!details) {
+        const usage = await getTenantUsage(ctx.tenantId);
+        details = { used_bytes: usage.used_bytes, requested_bytes: sizeBytes,
+          remaining_bytes: usage.remaining_bytes, quota_bytes: usage.quota_bytes };
+      }
+      throw new HttpError(413, "Workspace storage quota exceeded.", details);
+    }
     if (error?.code === "42501") throw new HttpError(403, "Workspace membership required.");
     throw new HttpError(503, "Unable to register the file. Please retry.");
   }

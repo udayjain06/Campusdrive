@@ -54,9 +54,17 @@
 
   function formatBytes(bytes) {
     const n = Number(bytes || 0);
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(2)} KB`;
-    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    if (n < 1000) return `${n} B`;
+    if (n < 1000000) return `${(n / 1000).toFixed(2)} KB`;
+    return `${(n / 1000000).toFixed(2)} MB`;
+  }
+
+  function formatQuotaError(details) {
+    if (!details || !["used_bytes", "requested_bytes", "remaining_bytes", "quota_bytes"]
+      .every((key) => Number.isSafeInteger(details[key]) && details[key] >= 0)) return null;
+    const exact = (n) => `${n.toLocaleString("en-US")} bytes`;
+    return `Workspace quota exceeded. Used ${exact(details.used_bytes)}. Requested ${exact(details.requested_bytes)}. ` +
+      `Remaining ${exact(details.remaining_bytes)}. Maximum ${exact(details.quota_bytes)}.`;
   }
 
   function formatDate(iso) {
@@ -209,7 +217,7 @@
     }
     const maxBytes = state.config.parameters?.maxUploadBytes;
     if (Number.isSafeInteger(maxBytes) && maxBytes > 0) {
-      $("upload-limit-label").textContent = `Maximum file size ${maxBytes / (1024 * 1024)} MiB`;
+      $("upload-limit-label").textContent = `Maximum file size ${maxBytes / 1000000} MB`;
     }
 
     state.session = loadSession();
@@ -792,7 +800,7 @@
         $("dropzone-text").textContent = "Choose a file or drag & drop it here";
         setBoxMessage("upload-status", "");
         setBoxMessage("upload-error", Number.isSafeInteger(maxBytes)
-          ? `Choose a non-empty file up to ${maxBytes / (1024 * 1024)} MiB.`
+          ? `Choose a non-empty file up to ${maxBytes / 1000000} MB.`
           : "Upload configuration is unavailable. Reload CampusDrive.");
         return;
       }
@@ -841,7 +849,7 @@
 
       try {
         const file = state.selectedFile;
-        const prepared = await apiJson("/api/uploads/prepare", {
+        const prepared = await apiJson("/api/files", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ filename: file.name, mimeType: file.type, size: file.size }),
@@ -875,7 +883,7 @@
         $("dropzone-text").textContent = "Choose a file or drag & drop it here";
         await refreshDashboard();
       } catch (err) {
-        setBoxMessage("upload-error", err.message);
+        setBoxMessage("upload-error", formatQuotaError(err.data?.details) || err.message);
       } finally {
         state.uploading = false;
         $("btn-upload").textContent = "Upload to Vault";

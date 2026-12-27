@@ -3,15 +3,15 @@
  * All hackathon system parameters live here so they are easy to find and change.
  */
 
-// The application uses 15 MiB consistently for the file and tenant limits.
-export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+// Decimal megabytes, as stated in the problem. The database migration uses the same limit.
+export const MAX_UPLOAD_BYTES = 15_000_000;
 
 export const CONFIG = {
   /** Roll number & problem metadata for GET /health */
   rollNo: "2500320101255",
   problem: 3,
 
-  /** Storage quota per tenant: 15 MB (15 * 1024 * 1024 bytes) */
+  /** Storage quota per tenant: 15 MB (15,000,000 bytes) */
   quotaBytes: MAX_UPLOAD_BYTES,
   maxUploadBytes: MAX_UPLOAD_BYTES,
 

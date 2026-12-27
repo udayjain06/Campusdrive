@@ -50,13 +50,18 @@ async function cleanExpiredUploads() {
 
 export async function handlePrepareUpload(req: VercelRequest, res: VercelResponse) {
   const ctx = await requireTenantContext(req);
+  const contentType = req.headers["content-type"];
+  if (typeof contentType !== "string" || contentType.split(";")[0].trim().toLowerCase() !== "application/json") {
+    throw new HttpError(415, "Send JSON file metadata; upload file bytes to the signed storage URL.");
+  }
   const body = await readJsonBody<{ filename?: unknown; mimeType?: unknown; size?: unknown }>(req);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Invalid upload metadata.");
   const filename = typeof body.filename === "string" ? sanitizeFilename(body.filename).slice(0, 255) : "";
   const mime = typeof body.mimeType === "string" ? body.mimeType : "";
   const size = typeof body.size === "number" ? body.size : 0;
   const type = isAllowedFileType(filename, mime);
   if (!Number.isSafeInteger(size) || size < 1) throw new HttpError(400, "Choose a non-empty file.");
-  if (size > CONFIG.maxUploadBytes) throw new HttpError(413, "File exceeds the 15 MiB upload limit.");
+  if (size > CONFIG.maxUploadBytes) throw new HttpError(413, "File exceeds the 15 MB upload limit.");
   if (!type.allowed) throw new HttpError(400, "Choose an allowed file type.");
   const db = getSupabaseAdmin();
   const { data: bucket, error: bucketError } = await db.storage.getBucket(CONFIG.storageBucket);

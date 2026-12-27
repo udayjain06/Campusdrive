@@ -23,7 +23,7 @@ class Element {
   remove() {}
 }
 
-function browser(storage: Map<string, string>, server: { tenant: boolean; fail: boolean; refresh: boolean }) {
+function browser(storage: Map<string, string>, server: { tenant: boolean; fail: boolean; refresh: boolean; quotaError?: boolean }) {
   const calls: Array<{ url: string; method?: string; size?: number }> = [];
   const elements = new Map<string, Element>();
   const element = (id: string) => {
@@ -41,14 +41,17 @@ function browser(storage: Map<string, string>, server: { tenant: boolean; fail: 
     if (url.includes("grant_type=refresh_token")) return server.refresh ? response(session("refreshed")) : response({ msg: "expired" }, 401);
     if (url.includes("grant_type=password") || url.endsWith("/signup")) return response(session());
     if (url.includes("/logout")) return response({});
-    if (url === "/api/uploads/prepare") return response({ uploadId: "upload-id",
+    if ((url === "/api/files" && options.method === "POST") || url === "/api/uploads/prepare") return response({ uploadId: "upload-id",
       signedUrl: "https://example.test/storage/v1/object/upload/sign/test?token=test", mimeType: "application/pdf" });
     if (url.startsWith("https://example.test/storage/")) {
       assert.equal(options.method, "PUT");
       assert.equal(new Headers(options.headers).get("Content-Type"), "application/pdf");
       return response({});
     }
-    if (url === "/api/uploads/complete") return response({ file: { name: "notes.pdf", version_number: 1, size_bytes: 8 } });
+    if (url === "/api/uploads/complete") return server.quotaError
+      ? response({ error: "Workspace storage quota exceeded.", details: { used_bytes: 14000000,
+          requested_bytes: 1000001, remaining_bytes: 1000000, quota_bytes: 15000000 } }, 413)
+      : response({ file: { name: "notes.pdf", version_number: 1, size_bytes: 8 } });
     if (url === "/api/me") {
       if (server.fail) return response({ error: "Membership unavailable" }, 503);
       if (new Headers(options.headers).get("Authorization") === "Bearer expired") return response({}, 401);
@@ -111,7 +114,7 @@ test("signed PDF upload completes and refreshes the dashboard", async () => {
   assert.equal(page.visible("view-dashboard"), true);
 });
 
-test("PDF sizes use direct storage and reject files above 15 MiB before any upload", async () => {
+test("PDF sizes use direct storage and reject files above 15 MB before any upload", async () => {
   for (const size of [260 * 1024, 5 * 1024 * 1024, MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES + 1]) {
     const storage = new Map([["campusdrive_session", JSON.stringify({ access_token: "access", refresh_token: "refresh" })]]);
     const page = browser(storage, { tenant: true, fail: false, refresh: true });
@@ -121,16 +124,26 @@ test("PDF sizes use direct storage and reject files above 15 MiB before any uplo
     page.element("file-input").files = [new File([bytes], "notes.pdf", { type: "application/pdf" })];
     page.element("file-input").handlers.change({ preventDefault() {} });
     await page.submit("form-upload");
-    const prepare = page.calls.filter(c => c.url === "/api/uploads/prepare");
+    const prepare = page.calls.filter(c => c.url === "/api/files" && c.method === "POST");
     const storagePut = page.calls.filter(c => c.url.startsWith("https://example.test/storage/"));
     const complete = page.calls.filter(c => c.url === "/api/uploads/complete");
     assert.equal(prepare.length, size > MAX_UPLOAD_BYTES ? 0 : 1);
     assert.equal(storagePut.length, size > MAX_UPLOAD_BYTES ? 0 : 1);
     assert.equal(complete.length, size > MAX_UPLOAD_BYTES ? 0 : 1);
     if (size <= MAX_UPLOAD_BYTES) assert.equal(storagePut[0].size, size);
-    else assert.match(page.element("upload-error").textContent, /15 MiB/);
-    assert.equal(page.calls.some(c => c.url === "/api/files" && c.method === "POST"), false);
+    else assert.match(page.element("upload-error").textContent, /15 MB/);
   }
+});
+
+test("quota rejection displays all exact byte counts", async () => {
+  const page = browser(new Map([["campusdrive_session", JSON.stringify({ access_token: "access", refresh_token: "refresh" })]]),
+    { tenant: true, fail: false, refresh: true, quotaError: true });
+  await settle();
+  page.element("file-input").files = [new File(["%PDF-1.7"], "notes.pdf", { type: "application/pdf" })];
+  page.element("file-input").handlers.change({ preventDefault() {} });
+  await page.submit("form-upload");
+  assert.equal(page.element("upload-error").textContent,
+    "Workspace quota exceeded. Used 14,000,000 bytes. Requested 1,000,001 bytes. Remaining 1,000,000 bytes. Maximum 15,000,000 bytes.");
 });
 
 test("expired sessions refresh or return to sign in, and membership errors can retry", async () => {

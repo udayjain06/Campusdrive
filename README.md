@@ -1,123 +1,106 @@
 # CampusDrive
 
 ## 1. Project overview
-- **Project name:** CampusDrive
-- **Roll number:** `2500320101255`
-- **Problem chosen:** Problem 3 — CampusDrive (Cloud Hackathon 2026)
-- **Summary:** Multi-tenant file vault with quotas, versioning, deduplication, and expiring share links.
+
+- **Project** — CampusDrive
+- **Student** — Uday Jain
+- **Roll number** — `2500320101255`
+- **Problem** — 3 — CampusDrive
+- **Summary** — Multi-tenant file vault with quotas, versioning, deduplication, and expiring share links.
 
 ## 2. System parameters
-All parameters live in one single config file: [`lib/config.ts`](lib/config.ts).
+
+The application parameters are in [lib/config.ts](lib/config.ts). This implementation uses decimal MB.
 
 | Parameter | Value |
 | --- | --- |
-| Quota per tenant and maximum file size | `15 * 1024 * 1024` bytes (15 MiB) |
-| Share-link expiry | `10` minutes |
-| Versions kept | `3` (older versions deleted automatically) |
-| Allowed file types | `PDF`, `PNG`, `JPG`, and `DOCX` |
+| Tenant quota and maximum upload | 15,000,000 bytes (15 MB) |
+| Share-link expiry | 10 minutes |
+| Versions retained | 3 |
+| Allowed types | PDF, PNG, JPG, DOCX |
+
+Quota is counted over distinct stored objects within each tenant. Versions referencing an identical hash share storage.
 
 ## 3. Technical architecture
 
-```mermaid
-flowchart LR
-  U["Browser (ABES Student / Evaluator)"] --> FE["Vercel Static Hosting (frontend/)"]
-  U --> API["Vercel Serverless Functions (api/index.ts & api/health.js)"]
-  U -->|Public Anon Key Auth| AUTH["Supabase Auth"]
-  API -->|Service Role Key - Server Only| DB["Supabase Postgres + RLS"]
-  API -->|Service Role Key - Server Only| ST["Supabase Private Storage Bucket"]
-```
+![CampusDrive architecture](docs/architecture.png)
 
-| Layer | Where it runs | Service model | Why |
-| --- | --- | --- | --- |
-| Frontend (`frontend/`) | Vercel static hosting (plain HTML/CSS/JS) | PaaS | Zero-config global CDN deployment with no build step or server management |
-| Backend (`api/health.js`, `api/index.ts`) | Vercel Serverless Functions (Node.js runtime) | PaaS / Serverless | Stateless, auto-scaling API routes with zero idle cost; never writes files to local disk |
-| Auth | Supabase Auth | SaaS / BaaS | Managed email/password authentication issuing JWT access tokens |
-| Database (`supabase/schema.sql`) | Supabase Postgres | PaaS / DBaaS | Managed relational database with Row Level Security (RLS) for multi-tenant isolation |
-| Object Storage | Supabase private Storage bucket (`campusdrive-files`) | PaaS / Object Storage | Durable cloud object storage for file blobs; survives serverless cold starts and redeploys |
+| Layer | Hosting and service model | Purpose |
+| --- | --- | --- |
+| Frontend | Vercel static hosting, PaaS | Plain HTML, CSS and JavaScript served from the CDN |
+| API | Vercel Node.js serverless functions, PaaS | Stateless authentication, authorization and file coordination |
+| Authentication | Supabase Auth, managed BaaS | Email/password sessions and JWTs |
+| Database | Supabase PostgreSQL, managed database | Tenant membership, RLS, quotas, versions and activity |
+| Storage | Supabase Storage, managed object storage | Private file objects and signed uploads |
 
-**Statelessness & Security:**
-- Uploaded files are held temporarily in function memory for validation. No files are written to local disk.
-- `SUPABASE_SERVICE_ROLE_KEY` is strictly server-side only (never sent to `frontend/`).
-- Every API route verifies the Supabase JWT and filters strictly by `tenant_id`.
-- Deduplication (SHA-256) is scoped per tenant so no tenant can probe another tenant's files.
+The browser sends file bytes directly to a signed Supabase Storage URL. The API verifies the user's tenant membership, validates the uploaded bytes and registers the file with a SHA-256 hash. The database serializes quota checks per tenant. Private downloads require tenant authorization, except for an unexpired share token. The service-role key stays on the server.
 
 ## 4. Proof of zero cost
-- **Vercel Hobby (Free):** Static frontend hosting + Node.js serverless functions (100 GB bandwidth / 100,000 invocations/month).
-- **Supabase Free Tier:** Managed Postgres (500 MB), Auth, and Private Object Storage (1 GB).
-- **No Supabase Edge Functions** are used.
-- **Confirmation:** Free plans only. No credit/debit card was entered and no paid plan was started.
+
+The project uses Vercel hosting/functions and Supabase Auth, PostgreSQL and Storage. The prior project declaration records free plans with no card entered and no paid plan started. The Supabase dashboard showed the Free plan during the audit. Vercel billing and the no-card declaration require the student's own confirmation.
 
 ## 5. Scaling to 800 users
-- **What happens at 800 concurrent users:**
-  - Static frontend (`frontend/`) is cached at Vercel's edge CDN and serves effortlessly.
-  - Serverless API functions (`api/index.ts`) scale horizontally by spinning up parallel invocations.
-- **What fails first:**
-  - The **Supabase Free Postgres connection pool** and **free-tier egress/bandwidth limits** during simultaneous large PDF uploads or downloads.
-  - Concurrent file validation can increase function memory usage.
-- **How elasticity handles it:**
-  - Stateless serverless functions allow automatic horizontal scaling with zero downtime.
-  - Adding **PgBouncer / Supabase Transaction Pooler** prevents connection exhaustion.
-  - Moving large binary transfers to **short-lived signed upload/download URLs** offloads bytes directly between browser and object storage.
-  - Rate limiting and caching tenant usage summaries reduce read load on Postgres.
 
-## 6. Setup and API
+Vercel can scale stateless functions horizontally, and the CDN serves static assets. At 800 simultaneous users, database request throughput, connection capacity, storage egress and validation memory can become bottlenecks. Direct uploads reduce function ingress. Monitor provider limits and use pooling, bounded concurrency, caching and rate limits where needed. An 800-user load test has not been verified.
 
-### Local Setup
-1. Clone the repository and install dependencies:
-   ```bash
-   npm install
-   ```
-2. For a new Supabase project, run [`supabase/schema.sql`](supabase/schema.sql) in the SQL Editor, then run the migration below. For an existing project, run only the migration.
-3. Copy `.env.example` to `.env.local` and fill in your credentials:
-   - `SUPABASE_URL`
-   - `SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY` (server-side only)
-   - `SUPABASE_STORAGE_BUCKET` (default: `campusdrive-files`)
-   - `VERCEL_GIT_COMMIT_SHA` (auto-populated by Vercel in production)
-4. Deploy with Vercel (`vercel`) or test locally with `vercel dev`.
+## 6. Setup and API documentation
 
-### Authentication migration and deployment
+Install Node.js 22 and run `npm install`. Copy `.env.example` to `.env.local` and configure the following names for a dedicated local or staging environment.
 
-Before deploying this version, run [`supabase/migrations/202612270001_auth_membership.sql`](supabase/migrations/202612270001_auth_membership.sql) as `postgres` in the Supabase SQL Editor. The script is transactional and can be rerun. It preserves existing accounts and tenant data. It updates grants and RLS, adds transactional onboarding and upload registration functions, and makes the storage bucket private. Review the [read-only diagnostics](supabase/diagnostics/auth_membership.sql) before and after applying it. Do not rerun the original schema on an existing database.
+- `SUPABASE_URL`
+- `SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY` — server only
+- `SUPABASE_STORAGE_BUCKET` — `campusdrive-files`
+- `VERCEL_GIT_COMMIT_SHA` — provided by Vercel in deployment
 
-The server verifies each access token with Supabase Auth and reads memberships through a request-scoped client. Administrative credentials stay on the server. Workspace creation and joining are serialized per user and committed atomically. Users without a membership see onboarding. The dashboard offers a retry when membership loading fails.
+Use `vercel dev` for local development. Never commit environment values. For a fresh isolated Supabase project, apply [schema.sql](supabase/schema.sql) followed by the migrations in filename order. Existing installations require review of the applicable migrations. The decimal quota migration is local and has not been applied to production. Production application requires separate authorization and deadline review.
 
-Uploads use a short-lived signed storage URL and a server-side completion step. The server checks the file size and format, computes the hash, and registers the file and version in a transaction. Temporary upload reservations are cleaned opportunistically when another upload starts. For regular cleanup during periods of low traffic, arrange a scheduled server-side cleanup of expired reservations and their storage objects. Storage access to the private bucket is restricted to the server and signed URLs.
+Run `npm run typecheck`, `npm run lint`, `npm test` and `npm run build` for local checks. Tests use local mocks and an in-memory PostgreSQL instance.
 
-The browser sends file bytes directly to Supabase Storage. Vercel receives only small JSON requests. The legacy multipart upload endpoint returns HTTP 410 for authenticated callers that reach the function. Reload the app if it reports an outdated client. The optional, manually authorized [bucket alignment script](supabase/manual/align_upload_limit.sql) sets the private bucket's limit to 15 MiB. Verify the Supabase project-wide limit is at least that value.
+### Signed upload flow
 
-Run `npm run check` for TypeScript, ESLint, local automated tests, and the production server bundle. Tests use a local PostgreSQL WASM instance and mocked Auth, API and browser requests. They do not contact production Supabase. Set the four environment variables in the Vercel project and verify the deployed commit with `/health`. Never commit `.env.local`.
+1. Send `POST /api/files` with a bearer access token and JSON such as `{"filename":"notes.pdf","mimeType":"application/pdf","size":5000000}`.
+2. A successful HTTP 201 response contains `uploadId`, `signedUrl` and `mimeType`. The alias `POST /api/uploads/prepare` accepts the same JSON.
+3. Send the binary with HTTP PUT directly to `signedUrl`, using the returned MIME type as Content-Type. Never send file bytes to the API route.
+4. Send `POST /api/uploads/complete` with the bearer token and `{"uploadId":"<id>"}`. The server verifies size and format, hashes and registers the file. HTTP 201 returns `file` and `usage`.
+5. On quota rejection HTTP 413 includes `details.used_bytes`, `requested_bytes`, `remaining_bytes` and `quota_bytes`. The dashboard displays the exact byte counts. Non-JSON upload preparation requests are rejected.
 
-### API Endpoints
-| Method | Path | Auth | Description |
+### API endpoints
+
+All endpoints marked Bearer require a valid Supabase access token.
+
+| Method | Path | Access | Description |
 | --- | --- | --- | --- |
-| `GET` | `/health` (rewritten to `/api/health`) | Public | Returns `{ "roll_no": "2500320101255", "problem": 3, "commit": "<7-char sha>" }` |
-| `GET` | `/api/auth/config` | Public | Returns public `supabaseUrl`, `supabaseAnonKey`, and system parameters |
-| `GET` | `/api/me` | Bearer JWT | Returns current user, tenant, role, and usage summary |
-| `POST` | `/api/auth/signup-tenant` | Bearer JWT | Creates a new tenant and assigns caller as `owner` |
-| `POST` | `/api/auth/join-tenant` | Bearer JWT | Joins an existing tenant using an invite code as `member` |
-| `GET` | `/api/files` | Bearer JWT | Lists all files in the caller's tenant |
-| `POST` | `/api/files` | Bearer JWT | Returns HTTP 410 for legacy multipart clients |
-| `POST` | `/api/uploads/prepare` | Bearer JWT | Authorizes a signed storage upload |
-| `POST` | `/api/uploads/complete` | Bearer JWT | Validates and registers a signed upload |
-| `GET` | `/api/files/{id}` | Bearer JWT | Returns file metadata and versions (tenant-isolated) |
-| `DELETE` | `/api/files/{id}` | Bearer JWT | Deletes file, versions, and frees unreferenced storage immediately |
-| `GET` | `/api/files/{id}/download` | Bearer JWT | Streams file (`?versionId=...&preview=1` supported) |
-| `GET` | `/api/files/{id}/versions` | Bearer JWT | Lists retained versions (latest 3) |
-| `POST` | `/api/files/{id}/versions/{versionId}/restore` | Bearer JWT | Restores an old version as a new latest version |
-| `POST` | `/api/files/{id}/share` | Bearer JWT | Creates an expiring share link (10 minutes) |
-| `GET` | `/s/{token}` | Public | Downloads a shared file; returns HTTP `410 Gone` after expiry |
-| `GET` | `/api/tenants/{id}/usage` | Bearer JWT | Returns quota used/remaining, dedup savings, and usage history |
-| `GET` | `/api/tenants/{id}/activity` | Bearer JWT | Returns tenant activity log |
-| `GET` | `/api/tenants/{id}/members` | Bearer JWT | Lists tenant members and roles |
-| `POST` | `/api/tenants/{id}/invite/rotate` | Bearer JWT (owner) | Rotates the tenant invite code |
+| GET | `/health` | Public | Roll number, problem and commit |
+| GET | `/api/auth/config` | Public | Public auth configuration and parameters |
+| GET | `/api/me` | Bearer | Current user, workspace and usage |
+| POST | `/api/auth/signup-tenant` | Bearer | Create workspace as owner |
+| POST | `/api/auth/join-tenant` | Bearer | Join using invite code |
+| GET | `/api/files` | Bearer | List workspace files |
+| POST | `/api/files` | Bearer | Prepare signed upload from JSON metadata |
+| POST | `/api/uploads/prepare` | Bearer | Compatible upload preparation alias |
+| POST | `/api/uploads/complete` | Bearer | Validate and register uploaded object |
+| GET | `/api/files/{id}` | Bearer | File metadata and versions |
+| DELETE | `/api/files/{id}` | Bearer | Delete file and unreferenced storage |
+| GET | `/api/files/{id}/download` | Bearer | Download, with optional `versionId` or `preview=1` |
+| GET | `/api/files/{id}/versions` | Bearer | List retained versions |
+| POST | `/api/files/{id}/versions/{versionId}/restore` | Bearer | Restore an older version |
+| POST | `/api/files/{id}/share` | Bearer | Create a 10-minute share link |
+| GET | `/s/{token}` | Public | Download while valid, HTTP 410 after expiry |
+| GET | `/api/tenants/{id}/usage` | Bearer | Quota and usage history |
+| GET | `/api/tenants/{id}/activity` | Bearer | Workspace activity |
+| GET | `/api/tenants/{id}/members` | Bearer | Workspace members |
+| POST | `/api/tenants/{id}/invite/rotate` | Owner | Rotate invite code |
 
 ## 7. Important links
-- **Live demo:** _Add Vercel deployment URL after deploy_
-- **Health endpoint:** _Add `<live-url>/health` after deploy_
-- **GitHub repository:** _Add public GitHub repository URL_
-- **Demo video:** _Add unlisted YouTube / Drive link_
 
-## 8. Declaration
-This project is my own individual work built for Cloud Hackathon 2026 (Problem 3: CampusDrive), and I can explain every file and make live changes during the viva.
-- **AI tools used:** Antigravity (code scaffolding, TypeScript router/helpers, SQL schema, and documentation drafting).
+- [Live frontend](https://campusdrive-one.vercel.app/)
+- [Backend health](https://campusdrive-one.vercel.app/health)
+- [Public GitHub repository](https://github.com/udayjain06/Campusdrive)
+- Demo video — pending recording and upload of a 2–3 minute video.
+
+## 8. Declaration and AI tools
+
+The project was previously declared as individual work. The student must confirm the final declaration and be able to explain the code during the viva.
+
+AI tools declared during development include Antigravity for scaffolding, TypeScript, SQL and documentation. OpenAI Codex assisted with the local submission changes, tests, documentation and architecture diagram.

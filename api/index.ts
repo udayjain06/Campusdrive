@@ -29,8 +29,6 @@ import {
 } from "../lib/handlers/files";
 import { handleShareDownload } from "../lib/handlers/share";
 import { handlePrepareUpload, handleCompleteUpload } from "../lib/handlers/uploads";
-import { requireTenantContext } from "../lib/auth";
-import { HttpError } from "../lib/http";
 
 // Read small JSON requests directly. File bytes go to Supabase Storage.
 export const config = {
@@ -126,8 +124,9 @@ export default async function handler(
       return;
     }
     if (path === "/api/files" && method === "POST") {
-      await requireTenantContext(req);
-      throw new HttpError(410, "This upload client is outdated. Reload CampusDrive to upload securely.");
+      // Metadata only. File bytes go directly to the signed Storage URL.
+      await handlePrepareUpload(req, res);
+      return;
     }
     if (path === "/api/uploads/prepare" && method === "POST") {
       await handlePrepareUpload(req, res);

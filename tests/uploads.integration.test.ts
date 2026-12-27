@@ -29,12 +29,13 @@ async function close(server: ReturnType<typeof createServer>) {
   await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve()));
 }
 
-test("signed uploads handle 260 KB, 5 MiB and 15 MiB without sending bytes to the API", async () => {
+test("signed uploads handle 260 KB, 5 MiB and 15 MB without sending bytes to the API", async () => {
   const reservations = new Map<string, Record<string, string | number>>();
   const objects = new Map<string, Buffer>();
   const copied: string[] = [];
   let storageLimit = MAX_UPLOAD_BYTES;
   let publicBucket = false;
+  let quotaReject = false;
   const supabase = createServer(async (req, res) => {
     try {
       const url = new URL(req.url!, "http://localhost");
@@ -107,6 +108,12 @@ test("signed uploads handle 260 KB, 5 MiB and 15 MiB without sending bytes to th
         assert.equal(body.p_tenant, tenantA);
         assert.equal(body.p_user, userA);
         assert.equal(objects.get(body.p_path)?.length, body.p_size);
+        if (quotaReject) {
+          json(res, { code: "P0001", message: "quota_exceeded", details: JSON.stringify({
+            used_bytes: 14000000, requested_bytes: body.p_size, remaining_bytes: 1000000, quota_bytes: 15000000,
+          }) }, 400);
+          return;
+        }
         json(res, { file_id: "file", version_id: "version", version_number: copied.length, deduplicated: false }); return;
       }
       if (path.startsWith("/rest/v1/")) { json(res, []); return; }
@@ -132,9 +139,11 @@ test("signed uploads handle 260 KB, 5 MiB and 15 MiB without sending bytes to th
     });
     for (const size of [260 * 1024, 5 * 1024 * 1024, MAX_UPLOAD_BYTES]) {
       const file = Buffer.alloc(size, 32); file.write("%PDF-1.7\n");
-      const prepare = await post("/api/uploads/prepare", { filename: "notes.pdf", mimeType: "application/pdf", size });
+      const prepare = await post(size === MAX_UPLOAD_BYTES ? "/api/uploads/prepare" : "/api/files",
+        { filename: "notes.pdf", mimeType: "application/pdf", size, tenantId: tenantB });
       assert.equal(prepare.status, 201);
       const { uploadId, signedUrl } = await prepare.json() as { uploadId: string; signedUrl: string };
+      assert.equal(reservations.get(uploadId)?.tenant_id, tenantA);
       const upload = await fetch(signedUrl, { method: "PUT", headers: { "Content-Type": "application/pdf" }, body: file });
       assert.equal(upload.status, 200);
       const forbidden = await post("/api/uploads/complete", { uploadId }, "token-b");
@@ -171,8 +180,24 @@ test("signed uploads handle 260 KB, 5 MiB and 15 MiB without sending bytes to th
     assert.equal((await post("/api/uploads/prepare", {
       filename: "notes.pdf", mimeType: "application/pdf", size: 2048,
     })).status, 413);
-    assert.equal((await post("/api/files", {})).status, 410);
     assert.equal(copied.length, 3);
+    assert.equal((await fetch(apiUrl + "/api/files", { method: "POST" })).status, 401);
+    const multipart = await fetch(apiUrl + "/api/files", { method: "POST",
+      headers: { Authorization: "Bearer token-a" }, body: new FormData() });
+    assert.equal(multipart.status, 415);
+    publicBucket = false;
+    storageLimit = MAX_UPLOAD_BYTES;
+    quotaReject = true;
+    const quotaSize = 1000001;
+    const quotaPrepare = await post("/api/files", { filename: "quota.pdf", mimeType: "application/pdf", size: quotaSize });
+    assert.equal(quotaPrepare.status, 201);
+    const quotaUpload = await quotaPrepare.json() as { uploadId: string; signedUrl: string };
+    const quotaFile = Buffer.alloc(quotaSize, 32); quotaFile.write("%PDF-1.7\n");
+    assert.equal((await fetch(quotaUpload.signedUrl, { method: "PUT", body: quotaFile })).status, 200);
+    const rejected = await post("/api/uploads/complete", { uploadId: quotaUpload.uploadId });
+    assert.equal(rejected.status, 413);
+    assert.deepEqual((await rejected.json()).details, { used_bytes: 14000000, requested_bytes: quotaSize,
+      remaining_bytes: 1000000, quota_bytes: 15000000 });
   } finally {
     await close(api); await close(supabase);
     for (const name of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_STORAGE_BUCKET"]) {

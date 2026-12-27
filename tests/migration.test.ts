@@ -27,9 +27,9 @@ test("migration enforces onboarding and tenant isolation in PostgreSQL", async (
     const migration = await readFile("supabase/migrations/202612270001_auth_membership.sql", "utf8");
     await db.exec(migration);
     await db.exec(migration);
-    const uploadLimit = await readFile("supabase/manual/align_upload_limit.sql", "utf8");
-    await db.exec(uploadLimit);
-    await db.exec(uploadLimit);
+    const quotaMigration = await readFile("supabase/migrations/202612270002_decimal_quota.sql", "utf8");
+    await db.exec(quotaMigration);
+    await db.exec(quotaMigration);
     assert.equal((await db.query<{ file_size_limit: number }>(
       "select file_size_limit::int as file_size_limit from storage.buckets where id = 'campusdrive-files'"
     )).rows[0].file_size_limit, 15 * 1024 * 1024);
@@ -79,7 +79,14 @@ test("migration enforces onboarding and tenant isolation in PostgreSQL", async (
     assert.equal(second.file_id, first.file_id);
     assert.equal(second.version_number, 2);
     assert.equal(second.deduplicated, true);
-    await assert.rejects(register(owner, "b", 15728640, "oversize"), /quota_exceeded/);
+    await assert.rejects(register(owner, "b", 14999996, "oversize"), (error: Error & { detail?: string }) => {
+      assert.match(error.message, /quota_exceeded/);
+      assert.deepEqual(JSON.parse(error.detail || "null"), {
+        used_bytes: 5, requested_bytes: 14999996, remaining_bytes: 14999995, quota_bytes: 15000000,
+      });
+      return true;
+    });
+    assert.equal((await register(owner, "b", 14999995, "boundary")).rows[0].result.deduplicated, false);
     await assert.rejects(register("00000000-0000-0000-0000-000000000003", "c", 5, "other"), /membership_required/);
     await identity(3);
     await assert.rejects(register(owner, "d", 5, "forbidden"), /permission denied/i);
