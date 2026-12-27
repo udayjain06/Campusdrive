@@ -11,7 +11,7 @@ All parameters live in one single config file: [`lib/config.ts`](lib/config.ts).
 
 | Parameter | Value |
 | --- | --- |
-| Quota per tenant | `15 * 1024 * 1024` bytes (15 MB) |
+| Quota per tenant and maximum file size | `15 * 1024 * 1024` bytes (15 MiB) |
 | Share-link expiry | `10` minutes |
 | Versions kept | `3` (older versions deleted automatically) |
 | Allowed file types | `PDF`, `PNG`, `JPG`, and `DOCX` |
@@ -36,7 +36,7 @@ flowchart LR
 | Object Storage | Supabase private Storage bucket (`campusdrive-files`) | PaaS / Object Storage | Durable cloud object storage for file blobs; survives serverless cold starts and redeploys |
 
 **Statelessness & Security:**
-- No application data or uploaded files are stored on the server disk or in memory.
+- Uploaded files are held temporarily in function memory for validation. No files are written to local disk.
 - `SUPABASE_SERVICE_ROLE_KEY` is strictly server-side only (never sent to `frontend/`).
 - Every API route verifies the Supabase JWT and filters strictly by `tenant_id`.
 - Deduplication (SHA-256) is scoped per tenant so no tenant can probe another tenant's files.
@@ -53,7 +53,7 @@ flowchart LR
   - Serverless API functions (`api/index.ts`) scale horizontally by spinning up parallel invocations.
 - **What fails first:**
   - The **Supabase Free Postgres connection pool** and **free-tier egress/bandwidth limits** during simultaneous large PDF uploads or downloads.
-  - Large multipart uploads parsed in serverless memory could hit per-invocation memory limits if hundreds of 15 MB files arrive at the exact same second.
+  - Concurrent file validation can increase function memory usage.
 - **How elasticity handles it:**
   - Stateless serverless functions allow automatic horizontal scaling with zero downtime.
   - Adding **PgBouncer / Supabase Transaction Pooler** prevents connection exhaustion.
@@ -84,6 +84,8 @@ The server verifies each access token with Supabase Auth and reads memberships t
 
 Uploads use a short-lived signed storage URL and a server-side completion step. The server checks the file size and format, computes the hash, and registers the file and version in a transaction. Temporary upload reservations are cleaned opportunistically when another upload starts. For regular cleanup during periods of low traffic, arrange a scheduled server-side cleanup of expired reservations and their storage objects. Storage access to the private bucket is restricted to the server and signed URLs.
 
+The browser sends file bytes directly to Supabase Storage. Vercel receives only small JSON requests. The legacy multipart upload endpoint returns HTTP 410 for authenticated callers that reach the function. Reload the app if it reports an outdated client. The optional, manually authorized [bucket alignment script](supabase/manual/align_upload_limit.sql) sets the private bucket's limit to 15 MiB. Verify the Supabase project-wide limit is at least that value.
+
 Run `npm run check` for TypeScript, ESLint, local automated tests, and the production server bundle. Tests use a local PostgreSQL WASM instance and mocked Auth, API and browser requests. They do not contact production Supabase. Set the four environment variables in the Vercel project and verify the deployed commit with `/health`. Never commit `.env.local`.
 
 ### API Endpoints
@@ -95,7 +97,7 @@ Run `npm run check` for TypeScript, ESLint, local automated tests, and the produ
 | `POST` | `/api/auth/signup-tenant` | Bearer JWT | Creates a new tenant and assigns caller as `owner` |
 | `POST` | `/api/auth/join-tenant` | Bearer JWT | Joins an existing tenant using an invite code as `member` |
 | `GET` | `/api/files` | Bearer JWT | Lists all files in the caller's tenant |
-| `POST` | `/api/files` | Bearer JWT | Uploads a file (`multipart/form-data`), enforces type/quota/dedup/versioning |
+| `POST` | `/api/files` | Bearer JWT | Returns HTTP 410 for legacy multipart clients |
 | `POST` | `/api/uploads/prepare` | Bearer JWT | Authorizes a signed storage upload |
 | `POST` | `/api/uploads/complete` | Bearer JWT | Validates and registers a signed upload |
 | `GET` | `/api/files/{id}` | Bearer JWT | Returns file metadata and versions (tenant-isolated) |

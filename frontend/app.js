@@ -14,6 +14,7 @@
     shareTimer: null,
     previewObjectUrl: null,
     refreshPromise: null,
+    uploading: false,
   };
 
   // --- DOM Helpers ---
@@ -180,7 +181,10 @@
     const res = await apiFetch(path, options);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error(data.error || `Request failed (${res.status})`);
+      const platformLimit = res.status === 413 && res.headers.get("x-vercel-error") === "FUNCTION_PAYLOAD_TOO_LARGE";
+      const err = new Error(platformLimit
+        ? "Vercel rejected the request size. Reload CampusDrive and retry the direct upload."
+        : data.error || `Request failed (${res.status})`);
       err.status = res.status;
       err.data = data;
       throw err;
@@ -202,6 +206,10 @@
     if (!state.config?.configured) {
       showOnly("view-unconfigured");
       return;
+    }
+    const maxBytes = state.config.parameters?.maxUploadBytes;
+    if (Number.isSafeInteger(maxBytes) && maxBytes > 0) {
+      $("upload-limit-label").textContent = `Maximum file size ${maxBytes / (1024 * 1024)} MiB`;
     }
 
     state.session = loadSession();
@@ -776,6 +784,18 @@
     const fileInput = $("file-input");
 
     function selectFile(file) {
+      const maxBytes = state.config?.parameters?.maxUploadBytes;
+      if (file && (!Number.isSafeInteger(maxBytes) || file.size < 1 || file.size > maxBytes)) {
+        state.selectedFile = null;
+        fileInput.value = "";
+        $("btn-upload").disabled = true;
+        $("dropzone-text").textContent = "Choose a file or drag & drop it here";
+        setBoxMessage("upload-status", "");
+        setBoxMessage("upload-error", Number.isSafeInteger(maxBytes)
+          ? `Choose a non-empty file up to ${maxBytes / (1024 * 1024)} MiB.`
+          : "Upload configuration is unavailable. Reload CampusDrive.");
+        return;
+      }
       state.selectedFile = file || null;
       $("btn-upload").disabled = !state.selectedFile;
       $("dropzone-text").textContent = state.selectedFile
@@ -806,11 +826,17 @@
     // Upload submit
     $("form-upload").addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!state.selectedFile) return;
+      if (!state.selectedFile || state.uploading) return;
+      const maxBytes = state.config?.parameters?.maxUploadBytes;
+      if (!Number.isSafeInteger(maxBytes) || state.selectedFile.size > maxBytes) {
+        setBoxMessage("upload-error", "Upload limit changed. Select your file again.");
+        return;
+      }
 
       setBoxMessage("upload-error", "");
       setBoxMessage("upload-status", "");
       $("btn-upload").disabled = true;
+      state.uploading = true;
       $("btn-upload").textContent = "Uploading…";
 
       try {
@@ -824,10 +850,14 @@
           throw new Error("Storage returned an unexpected upload address.");
         }
         const uploaded = await timedFetch(prepared.signedUrl, {
-          method: "PUT", headers: { "Content-Type": prepared.mimeType, apikey: state.config.supabaseAnonKey },
+          method: "PUT", headers: { "Content-Type": prepared.mimeType },
           body: file,
-        }, 120000);
-        if (!uploaded.ok) throw new Error("Storage upload failed. Please retry.");
+        }, 600000);
+        if (!uploaded.ok) {
+          throw new Error(uploaded.status === 413
+            ? "Supabase Storage rejected the file size. Contact the workspace administrator."
+            : `Supabase Storage rejected the upload (${uploaded.status}). Please retry.`);
+        }
         const res = await apiJson("/api/uploads/complete", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ uploadId: prepared.uploadId }),
@@ -847,6 +877,7 @@
       } catch (err) {
         setBoxMessage("upload-error", err.message);
       } finally {
+        state.uploading = false;
         $("btn-upload").textContent = "Upload to Vault";
         $("btn-upload").disabled = !state.selectedFile;
       }

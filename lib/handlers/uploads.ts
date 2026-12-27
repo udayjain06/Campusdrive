@@ -9,6 +9,33 @@ import { saveUpload } from "./files";
 const pathFor = (tenantId: string, id: string) => `pending/${tenantId}/${id}`;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Bound memory even if a signed upload contains more bytes than declared. */
+export async function readReservedUpload(stream: ReadableStream<Uint8Array>, expected: number): Promise<Buffer> {
+  if (!Number.isSafeInteger(expected) || expected < 1 || expected > CONFIG.maxUploadBytes) {
+    await stream.cancel();
+    throw new HttpError(400, "Invalid upload reservation size.");
+  }
+  const reader = stream.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > expected) {
+        await reader.cancel();
+        throw new HttpError(400, "The uploaded file size does not match the reservation.");
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (size !== expected) throw new HttpError(400, "The uploaded file size does not match the reservation.");
+  return Buffer.concat(chunks, size);
+}
+
 // Clean expired temporary objects opportunistically. Signed URLs last two hours.
 async function cleanExpiredUploads() {
   const db = getSupabaseAdmin();
@@ -28,11 +55,18 @@ export async function handlePrepareUpload(req: VercelRequest, res: VercelRespons
   const mime = typeof body.mimeType === "string" ? body.mimeType : "";
   const size = typeof body.size === "number" ? body.size : 0;
   const type = isAllowedFileType(filename, mime);
-  if (!type.allowed || !Number.isSafeInteger(size) || size < 1 || size > CONFIG.quotaBytes) {
-    throw new HttpError(400, "Choose an allowed file within the 15 MB workspace quota.");
+  if (!Number.isSafeInteger(size) || size < 1) throw new HttpError(400, "Choose a non-empty file.");
+  if (size > CONFIG.maxUploadBytes) throw new HttpError(413, "File exceeds the 15 MiB upload limit.");
+  if (!type.allowed) throw new HttpError(400, "Choose an allowed file type.");
+  const db = getSupabaseAdmin();
+  const { data: bucket, error: bucketError } = await db.storage.getBucket(CONFIG.storageBucket);
+  if (bucketError || !bucket || bucket.public !== false) {
+    throw new HttpError(503, "The private storage bucket is unavailable. Contact the administrator.");
+  }
+  if (typeof bucket.file_size_limit === "number" && size > bucket.file_size_limit) {
+    throw new HttpError(413, `Supabase Storage limits files to ${bucket.file_size_limit} bytes.`);
   }
   await cleanExpiredUploads();
-  const db = getSupabaseAdmin();
   const { count, error: countError } = await db.from("pending_uploads")
     .select("id", { count: "exact", head: true }).eq("user_id", ctx.userId)
     .in("status", ["pending", "processing"]).gt("expires_at", new Date().toISOString());
@@ -69,15 +103,14 @@ export async function handleCompleteUpload(req: VercelRequest, res: VercelRespon
   if (claimError) throw new HttpError(503, "Unable to complete the upload. Please retry.");
   if (!row) throw new HttpError(404, "Upload not found or already completed.");
   try {
-    const { data: blob, error } = await db.storage.from(CONFIG.storageBucket).download(pathFor(ctx.tenantId, id));
-    if (error || !blob) throw new HttpError(400, "The uploaded file could not be found. Please retry.");
-    if (blob.size !== Number(row.size_bytes) || blob.size > CONFIG.quotaBytes) {
-      throw new HttpError(400, "The uploaded file size does not match the reservation.");
-    }
+    const { data: stream, error } = await db.storage.from(CONFIG.storageBucket)
+      .download(pathFor(ctx.tenantId, id), {}, { cache: "no-store" }).asStream();
+    if (error || !stream) throw new HttpError(400, "The uploaded file could not be found. Please retry.");
+    const buffer = await readReservedUpload(stream, Number(row.size_bytes));
     const result = await saveUpload(ctx, {
       filename: row.filename, mimeType: row.mime_type,
-      buffer: Buffer.from(await blob.arrayBuffer()), fields: {},
-    });
+      buffer,
+    }, id);
     await db.from("pending_uploads").update({ status: "completed" }).eq("id", id);
     // Keep the reservation until the signed URL expires so replayed objects can be cleaned.
     await db.storage.from(CONFIG.storageBucket).remove([pathFor(ctx.tenantId, id)]);

@@ -3,7 +3,6 @@ import { Readable } from "stream";
 import { randomUUID } from "crypto";
 import { pipeline } from "stream/promises";
 import type { AuthContext } from "../types";
-import type { ParsedFileUpload } from "../http";
 import { CONFIG, isAllowedFileType } from "../config";
 import { getSupabaseAdmin } from "../supabase";
 import { requireTenantContext } from "../auth";
@@ -11,7 +10,6 @@ import {
   contentDisposition,
   getQueryParam,
   HttpError,
-  parseMultipartUpload,
   sanitizeFilename,
   sendJson,
   setCorsHeaders,
@@ -107,30 +105,19 @@ export async function handleListFiles(
   });
 }
 
-/**
- * POST /api/files
- * Uploads a file to Supabase private Storage with:
- * - Allowed type validation (PDF, PNG, JPG, DOCX)
- * - Per-tenant SHA-256 deduplication
- * - Strict 15 MB quota enforcement with exact byte numbers
- * - Automatic versioning (keep latest 3; prune older versions & orphaned blobs)
- */
-export async function handleUploadFile(
-  req: VercelRequest,
-  res: VercelResponse
-): Promise<void> {
-  const ctx = await requireTenantContext(req);
-  const upload = await parseMultipartUpload(req);
-  sendJson(res, 201, await saveUpload(ctx, upload));
-}
-
-export async function saveUpload(ctx: AuthContext, upload: ParsedFileUpload) {
-  const safeName = sanitizeFilename(upload.fields.name || upload.filename).slice(0, 255);
+/** Verify and copy a tenant's signed-upload staging object into permanent storage. */
+export async function saveUpload(
+  ctx: AuthContext, upload: { filename: string; mimeType: string; buffer: Buffer }, uploadId: string
+) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uploadId)) {
+    throw new HttpError(400, "Invalid upload identifier.");
+  }
+  const safeName = sanitizeFilename(upload.filename).slice(0, 255);
   const typeCheck = isAllowedFileType(safeName, upload.mimeType);
   if (!typeCheck.allowed) throw new HttpError(400, `File type not allowed. Allowed types: ${CONFIG.allowedTypesLabel}.`);
   const sizeBytes = upload.buffer.length;
   if (!sizeBytes) throw new HttpError(400, "Cannot upload an empty file.");
-  if (sizeBytes > CONFIG.quotaBytes) throw new HttpError(413, "File exceeds the workspace quota.");
+  if (sizeBytes > CONFIG.maxUploadBytes) throw new HttpError(413, "File exceeds the 15 MiB upload limit.");
   if (!matchesFileSignature(upload.buffer, typeCheck.ext)) {
     throw new HttpError(400, "The file contents do not match its extension.");
   }
@@ -138,9 +125,9 @@ export async function saveUpload(ctx: AuthContext, upload: ParsedFileUpload) {
   const db = getSupabaseAdmin();
   // A unique path makes it safe to remove the staged object when deduplication wins.
   const path = `${ctx.tenantId}/${sha256}-${randomUUID()}.${typeCheck.ext}`;
-  const { error: uploadError } = await db.storage.from(CONFIG.storageBucket)
-    .upload(path, upload.buffer, { contentType: typeCheck.canonicalMime, upsert: false });
-  if (uploadError) throw new HttpError(503, "Cloud storage upload failed. Please retry.");
+  const source = `pending/${ctx.tenantId}/${uploadId}`;
+  const { error: copyError } = await db.storage.from(CONFIG.storageBucket).copy(source, path);
+  if (copyError) throw new HttpError(503, "Unable to finalize the private storage file. Please retry.");
   const { data, error } = await db.rpc("campusdrive_register_upload", {
     p_tenant: ctx.tenantId, p_user: ctx.userId, p_name: safeName, p_hash: sha256,
     p_size: sizeBytes, p_mime: typeCheck.canonicalMime, p_path: path,

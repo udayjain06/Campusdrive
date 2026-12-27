@@ -26,12 +26,13 @@ import {
   handleGetFileVersions,
   handleListFiles,
   handleRestoreVersion,
-  handleUploadFile,
 } from "../lib/handlers/files";
 import { handleShareDownload } from "../lib/handlers/share";
 import { handlePrepareUpload, handleCompleteUpload } from "../lib/handlers/uploads";
+import { requireTenantContext } from "../lib/auth";
+import { HttpError } from "../lib/http";
 
-// Disable Vercel's default body parser so multipart/form-data streams cleanly
+// Read small JSON requests directly. File bytes go to Supabase Storage.
 export const config = {
   api: {
     bodyParser: false,
@@ -125,8 +126,8 @@ export default async function handler(
       return;
     }
     if (path === "/api/files" && method === "POST") {
-      await handleUploadFile(req, res);
-      return;
+      await requireTenantContext(req);
+      throw new HttpError(410, "This upload client is outdated. Reload CampusDrive to upload securely.");
     }
     if (path === "/api/uploads/prepare" && method === "POST") {
       await handlePrepareUpload(req, res);

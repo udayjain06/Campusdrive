@@ -11,7 +11,7 @@ export async function handlePublicConfig(_req: VercelRequest, res: VercelRespons
   sendJson(res, 200, {
     ...pub,
     parameters: {
-      quotaBytes: CONFIG.quotaBytes, shareExpiryMinutes: CONFIG.shareExpiryMinutes,
+      quotaBytes: CONFIG.quotaBytes, maxUploadBytes: CONFIG.maxUploadBytes, shareExpiryMinutes: CONFIG.shareExpiryMinutes,
       versionsKept: CONFIG.versionsKept, allowedExtensions: CONFIG.allowedExtensions,
       allowedTypesLabel: CONFIG.allowedTypesLabel,
     },

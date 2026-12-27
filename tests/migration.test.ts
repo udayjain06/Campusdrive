@@ -27,6 +27,12 @@ test("migration enforces onboarding and tenant isolation in PostgreSQL", async (
     const migration = await readFile("supabase/migrations/202612270001_auth_membership.sql", "utf8");
     await db.exec(migration);
     await db.exec(migration);
+    const uploadLimit = await readFile("supabase/manual/align_upload_limit.sql", "utf8");
+    await db.exec(uploadLimit);
+    await db.exec(uploadLimit);
+    assert.equal((await db.query<{ file_size_limit: number }>(
+      "select file_size_limit::int as file_size_limit from storage.buckets where id = 'campusdrive-files'"
+    )).rows[0].file_size_limit, 15 * 1024 * 1024);
     await db.exec(`insert into auth.users values
       ('00000000-0000-0000-0000-000000000001','owner@example.test','{"full_name":"Owner"}'),
       ('00000000-0000-0000-0000-000000000002','member@example.test','{}'),

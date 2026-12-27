@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { MAX_UPLOAD_BYTES } from "../lib/config";
 
 const source = readFileSync("frontend/app.js", "utf8");
 class Element {
@@ -23,6 +24,7 @@ class Element {
 }
 
 function browser(storage: Map<string, string>, server: { tenant: boolean; fail: boolean; refresh: boolean }) {
+  const calls: Array<{ url: string; method?: string; size?: number }> = [];
   const elements = new Map<string, Element>();
   const element = (id: string) => {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -33,7 +35,9 @@ function browser(storage: Map<string, string>, server: { tenant: boolean; fail: 
     access_token: access, refresh_token: "refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
   });
   const fetchMock = async (url: string, options: RequestInit = {}) => {
-    if (url === "/api/auth/config") return response({ configured: true, supabaseUrl: "https://example.test", supabaseAnonKey: "public" });
+    calls.push({ url, method: options.method, size: options.body instanceof Blob ? options.body.size : undefined });
+    if (url === "/api/auth/config") return response({ configured: true, supabaseUrl: "https://example.test", supabaseAnonKey: "public",
+      parameters: { maxUploadBytes: MAX_UPLOAD_BYTES } });
     if (url.includes("grant_type=refresh_token")) return server.refresh ? response(session("refreshed")) : response({ msg: "expired" }, 401);
     if (url.includes("grant_type=password") || url.endsWith("/signup")) return response(session());
     if (url.includes("/logout")) return response({});
@@ -71,7 +75,7 @@ function browser(storage: Map<string, string>, server: { tenant: boolean; fail: 
   const submit = async (id: string) => { await element(id).handlers.submit({ preventDefault() {} }); };
   const click = async (id: string) => { await element(id).handlers.click({ preventDefault() {} }); };
   const visible = (id: string) => !element(id).classes.has("hidden");
-  return { element, submit, click, visible };
+  return { element, submit, click, visible, calls };
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
 
@@ -105,6 +109,28 @@ test("signed PDF upload completes and refreshes the dashboard", async () => {
   await page.submit("form-upload");
   assert.match(page.element("upload-status").textContent, /Uploaded "notes.pdf"/);
   assert.equal(page.visible("view-dashboard"), true);
+});
+
+test("PDF sizes use direct storage and reject files above 15 MiB before any upload", async () => {
+  for (const size of [260 * 1024, 5 * 1024 * 1024, MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES + 1]) {
+    const storage = new Map([["campusdrive_session", JSON.stringify({ access_token: "access", refresh_token: "refresh" })]]);
+    const page = browser(storage, { tenant: true, fail: false, refresh: true });
+    await settle();
+    const bytes = new Uint8Array(size);
+    bytes.set(new TextEncoder().encode("%PDF-1.7"));
+    page.element("file-input").files = [new File([bytes], "notes.pdf", { type: "application/pdf" })];
+    page.element("file-input").handlers.change({ preventDefault() {} });
+    await page.submit("form-upload");
+    const prepare = page.calls.filter(c => c.url === "/api/uploads/prepare");
+    const storagePut = page.calls.filter(c => c.url.startsWith("https://example.test/storage/"));
+    const complete = page.calls.filter(c => c.url === "/api/uploads/complete");
+    assert.equal(prepare.length, size > MAX_UPLOAD_BYTES ? 0 : 1);
+    assert.equal(storagePut.length, size > MAX_UPLOAD_BYTES ? 0 : 1);
+    assert.equal(complete.length, size > MAX_UPLOAD_BYTES ? 0 : 1);
+    if (size <= MAX_UPLOAD_BYTES) assert.equal(storagePut[0].size, size);
+    else assert.match(page.element("upload-error").textContent, /15 MiB/);
+    assert.equal(page.calls.some(c => c.url === "/api/files" && c.method === "POST"), false);
+  }
 });
 
 test("expired sessions refresh or return to sign in, and membership errors can retry", async () => {

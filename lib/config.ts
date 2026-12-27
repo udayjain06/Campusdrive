@@ -3,13 +3,17 @@
  * All hackathon system parameters live here so they are easy to find and change.
  */
 
+// The application uses 15 MiB consistently for the file and tenant limits.
+export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
 export const CONFIG = {
   /** Roll number & problem metadata for GET /health */
   rollNo: "2500320101255",
   problem: 3,
 
   /** Storage quota per tenant: 15 MB (15 * 1024 * 1024 bytes) */
-  quotaBytes: 15 * 1024 * 1024,
+  quotaBytes: MAX_UPLOAD_BYTES,
+  maxUploadBytes: MAX_UPLOAD_BYTES,
 
   /** Expiring share-link lifetime: 10 minutes */
   shareExpiryMinutes: 10,

@@ -1,6 +1,4 @@
 import type { VercelRequest, VercelResponse } from "./http-types";
-import Busboy from "busboy";
-import { CONFIG } from "./config";
 
 export class HttpError extends Error {
   status: number;
@@ -120,108 +118,6 @@ export async function readJsonBody<T = Record<string, unknown>>(
 export function contentDisposition(name: string, inline = false): string {
   const safe = name.replace(/[^\x20-\x7e]|["\\]/g, "_") || "file";
   return `${inline ? "inline" : "attachment"}; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g, "%27")}`;
-}
-
-export interface ParsedFileUpload {
-  filename: string;
-  mimeType: string;
-  buffer: Buffer;
-  fields: Record<string, string>;
-}
-
-/**
- * Parses multipart/form-data strictly in memory (zero local disk writes).
- */
-export function parseMultipartUpload(
-  req: VercelRequest
-): Promise<ParsedFileUpload> {
-  return new Promise((resolve, reject) => {
-    const contentType = req.headers["content-type"] || "";
-    if (!contentType.toLowerCase().includes("multipart/form-data")) {
-      reject(
-        new HttpError(400, "Upload must use multipart/form-data encoding.")
-      );
-      return;
-    }
-
-    // Allow slightly more than quotaBytes so we can reject with exact numbers
-    // while still bounding memory usage per serverless invocation.
-    const hardLimitBytes = CONFIG.quotaBytes + 5 * 1024 * 1024;
-    const busboy = Busboy({
-      headers: req.headers,
-      limits: {
-        files: 1,
-        fileSize: hardLimitBytes,
-      },
-    });
-
-    const fields: Record<string, string> = {};
-    let fileFound = false;
-    let fileTooLarge = false;
-    let filename = "";
-    let mimeType = "application/octet-stream";
-    const chunks: Buffer[] = [];
-
-    busboy.on("field", (name: string, value: string) => {
-      fields[name] = value;
-    });
-
-    busboy.on(
-      "file",
-      (
-        _fieldname: string,
-        fileStream: NodeJS.ReadableStream,
-        info: { filename: string; mimeType: string }
-      ) => {
-        fileFound = true;
-        filename = info.filename || "untitled";
-        mimeType = info.mimeType || "application/octet-stream";
-
-        fileStream.on("data", (data: Buffer) => {
-          chunks.push(data);
-        });
-
-        fileStream.on("limit", () => {
-          fileTooLarge = true;
-        });
-      }
-    );
-
-    busboy.on("error", (err: unknown) => {
-      reject(
-        new HttpError(
-          400,
-          err instanceof Error
-            ? `Failed to parse upload: ${err.message}`
-            : "Failed to parse upload."
-        )
-      );
-    });
-
-    busboy.on("finish", () => {
-      if (!fileFound) {
-        reject(new HttpError(400, "No file field found in upload request."));
-        return;
-      }
-      if (fileTooLarge) {
-        reject(
-          new HttpError(
-            413,
-            `File exceeds the maximum upload limit for a single tenant (${formatBytes(CONFIG.quotaBytes)}).`
-          )
-        );
-        return;
-      }
-      resolve({
-        filename,
-        mimeType,
-        buffer: Buffer.concat(chunks),
-        fields,
-      });
-    });
-
-    req.pipe(busboy);
-  });
 }
 
 export function sanitizeFilename(raw: string): string {
