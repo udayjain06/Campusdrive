@@ -9,8 +9,8 @@ export function computeSha256(buffer: Buffer): string {
 }
 
 export function generateInviteCode(): string {
-  const raw = crypto.randomBytes(4).toString("hex").toUpperCase();
-  return `CD-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+  const raw = crypto.randomBytes(12).toString("hex").toUpperCase();
+  return `CD-${raw.match(/.{4}/g)!.join("-")}`;
 }
 
 export function generateShareToken(): string {
@@ -58,6 +58,9 @@ export async function getTenantUsage(tenantId: string): Promise<TenantUsage> {
   if (versionsRes.error) {
     throw new HttpError(500, `Failed to load version usage: ${versionsRes.error.message}`);
   }
+  if (filesRes.error || snapshotsRes.error) {
+    throw new HttpError(503, "Unable to load workspace usage. Please retry.");
+  }
 
   const usedBytes = (objectsRes.data || []).reduce(
     (sum, row) => sum + Number(row.size_bytes || 0),
@@ -96,11 +99,12 @@ export async function recordUsageSnapshot(tenantId: string): Promise<void> {
   const supabase = getSupabaseAdmin();
   try {
     const usage = await getTenantUsage(tenantId);
-    await supabase.from("usage_snapshots").insert({
+    const { error } = await supabase.from("usage_snapshots").insert({
       tenant_id: tenantId,
       used_bytes: usage.used_bytes,
       file_count: usage.file_count,
     });
+    if (error) console.warn("[CampusDrive] Failed to record usage snapshot.");
   } catch (err) {
     console.warn("[CampusDrive] Failed to record usage snapshot:", err);
   }
@@ -171,7 +175,13 @@ export async function syncAndCleanupStorageObject(
     return { deleted: false, freedBytes: 0 };
   }
 
-  // Delete from private Supabase Storage bucket
+  // Delete metadata first. The foreign key prevents deletion if another request
+  // attached a version concurrently. New uploads use unique storage paths.
+  const { data: deleted, error: deleteError } = await supabase.from("storage_objects")
+    .delete().eq("id", storageObjectId).select("id").maybeSingle();
+  if (deleteError || !deleted) return { deleted: false, freedBytes: 0 };
+
+  // Remove the now-unreferenced private object.
   const { error: removeErr } = await supabase.storage
     .from(CONFIG.storageBucket)
     .remove([obj.storage_path]);
@@ -183,8 +193,6 @@ export async function syncAndCleanupStorageObject(
       removeErr.message
     );
   }
-
-  await supabase.from("storage_objects").delete().eq("id", storageObjectId);
 
   return { deleted: true, freedBytes: Number(obj.size_bytes || 0) };
 }

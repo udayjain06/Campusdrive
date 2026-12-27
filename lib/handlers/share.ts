@@ -1,7 +1,9 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
+import type { VercelRequest, VercelResponse } from "../http-types";
+import { Readable } from "stream";
+import { pipeline } from "stream/promises";
 import { CONFIG } from "../config";
 import { getSupabaseAdmin } from "../supabase";
-import { HttpError, setCorsHeaders } from "../http";
+import { contentDisposition, HttpError, setCorsHeaders } from "../http";
 import { logActivity } from "../storage";
 
 /**
@@ -104,17 +106,13 @@ export async function handleShareDownload(
     },
   });
 
-  const buffer = Buffer.from(await blob.arrayBuffer());
-  const safeName = fileObj.name.replace(/"/g, "");
-
   setCorsHeaders(res);
   res.statusCode = 200;
   res.setHeader(
     "Content-Type",
     versionObj.mime_type || "application/octet-stream"
   );
-  res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
-  res.setHeader("Content-Length", String(buffer.length));
+  res.setHeader("Content-Disposition", contentDisposition(fileObj.name));
   res.setHeader("Cache-Control", "no-store");
-  res.end(buffer);
+  await pipeline(Readable.from(blob.stream() as unknown as AsyncIterable<Uint8Array>), res);
 }

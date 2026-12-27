@@ -2,19 +2,29 @@
   "name": "campusdrive",
   "version": "1.0.0",
   "private": true,
+  "engines": { "node": "22.x" },
   "description": "CampusDrive - Multi-tenant SaaS file vault for ABES clubs and departments",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit"
+    "build": "tsc --noEmit && esbuild api/index.ts --bundle --platform=node --target=node22 --packages=external --outfile=dist/api/index.js",
+    "lint": "eslint .",
+    "test": "node --import tsx --test \"tests/*.test.ts\"",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
     "busboy": "^1.6.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@eslint/js": "^10.0.1",
     "@types/busboy": "^1.5.4",
     "@types/node": "^22.10.0",
-    "@vercel/node": "^5.1.0",
-    "typescript": "^5.7.2"
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.77.0"
   }
 }

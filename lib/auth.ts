@@ -1,5 +1,5 @@
-import type { VercelRequest } from "@vercel/node";
-import { getSupabaseAdmin } from "./supabase";
+import type { VercelRequest } from "./http-types";
+import { getSupabaseAdmin, getSupabaseForToken } from "./supabase";
 import { HttpError } from "./http";
 import type { AuthContext, TenantRole } from "./types";
 
@@ -7,101 +7,69 @@ export interface AuthenticatedUser {
   userId: string;
   email: string;
   fullName: string;
+  token: string;
 }
 
-function extractBearerToken(req: VercelRequest): string {
-  const header = req.headers.authorization || req.headers.Authorization;
+export function extractBearerToken(req: VercelRequest): string {
+  const header = req.headers.authorization;
   const value = Array.isArray(header) ? header[0] : header;
-  if (!value || !value.toLowerCase().startsWith("bearer ")) {
-    throw new HttpError(401, "Authentication required. Missing Bearer token.");
-  }
-  const token = value.slice(7).trim();
-  if (!token) {
-    throw new HttpError(401, "Authentication required. Empty Bearer token.");
-  }
-  return token;
+  const match = value?.match(/^Bearer\s+(\S+)$/i);
+  if (!match) throw new HttpError(401, "Sign in to continue.");
+  return match[1];
 }
 
-/**
- * Verifies the Supabase JWT access token against Supabase Auth.
- */
-export async function requireUser(
-  req: VercelRequest
-): Promise<AuthenticatedUser> {
+export async function requireUser(req: VercelRequest): Promise<AuthenticatedUser> {
   const token = extractBearerToken(req);
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase.auth.getUser(token);
-
-  if (error || !data?.user) {
-    throw new HttpError(401, "Invalid or expired session token.");
+  const client = getSupabaseForToken(token);
+  const { data, error } = await client.auth.getUser(token);
+  if (error || !data.user) {
+    if (error && (error.status === 0 || (error.status ?? 0) >= 500)) {
+      throw new HttpError(503, "Authentication is temporarily unavailable. Please retry.");
+    }
+    throw new HttpError(401, "Your session has expired. Please sign in again.");
   }
-
   const user = data.user;
-  const fullName =
-    (user.user_metadata?.full_name as string | undefined) ||
-    (user.user_metadata?.name as string | undefined) ||
-    user.email?.split("@")[0] ||
-    "User";
-
   return {
     userId: user.id,
     email: user.email || "",
-    fullName,
+    fullName: String(user.user_metadata?.full_name || user.user_metadata?.name ||
+      user.email?.split("@")[0] || "User"),
+    token,
   };
 }
 
-/**
- * Verifies the user AND confirms membership in a tenant.
- * Returns the full tenant context (role, tenantId, name, slug).
- */
-export async function requireTenantContext(
-  req: VercelRequest
-): Promise<AuthContext> {
+/** Read membership with the verified user's JWT so Postgres enforces RLS. */
+export async function loadMembership(user: AuthenticatedUser) {
+  const client = getSupabaseForToken(user.token);
+  const { data: member, error } = await client.from("tenant_members")
+    .select("tenant_id, role").eq("user_id", user.userId)
+    .order("created_at", { ascending: true }).limit(1).maybeSingle();
+  if (error) throw new HttpError(503, "Unable to load your workspace membership. Please retry.");
+  if (!member) return null;
+  const { data: tenant, error: tenantError } = await client.from("tenants")
+    .select("id, name, slug, created_at").eq("id", member.tenant_id).maybeSingle();
+  if (tenantError || !tenant) {
+    throw new HttpError(503, "Unable to load your workspace. Please retry.");
+  }
+  // Invite codes are never readable through the authenticated table grant.
+  let inviteCode: string | undefined;
+  if (member.role === "owner") {
+    const { data, error: inviteError } = await getSupabaseAdmin().from("tenants")
+      .select("invite_code").eq("id", tenant.id).maybeSingle();
+    if (inviteError || !data) throw new HttpError(503, "Unable to load the workspace invite code. Please retry.");
+    inviteCode = data.invite_code;
+  }
+  return { tenant, role: member.role as TenantRole, inviteCode };
+}
+
+export async function requireTenantContext(req: VercelRequest): Promise<AuthContext> {
   const user = await requireUser(req);
-  const supabase = getSupabaseAdmin();
-
-  const { data: membership, error } = await supabase
-    .from("tenant_members")
-    .select(
-      `
-      role,
-      tenant_id,
-      tenants (
-        id,
-        name,
-        slug,
-        invite_code
-      )
-    `
-    )
-    .eq("user_id", user.userId)
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-
-  if (error) {
-    throw new HttpError(500, `Failed to load tenant membership: ${error.message}`);
-  }
-
-  if (!membership || !membership.tenants) {
-    throw new HttpError(
-      403,
-      "No tenant assigned to this account. Create a tenant or join with an invite code."
-    );
-  }
-
-  const tenant = Array.isArray(membership.tenants)
-    ? membership.tenants[0]
-    : membership.tenants;
-
+  const membership = await loadMembership(user);
+  if (!membership) throw new HttpError(403, "Create or join a workspace to continue.");
   return {
-    userId: user.userId,
-    email: user.email,
-    fullName: user.fullName,
-    tenantId: tenant.id,
-    tenantName: tenant.name,
-    tenantSlug: tenant.slug,
-    role: membership.role as TenantRole,
-    inviteCode: membership.role === "owner" ? tenant.invite_code : undefined,
+    userId: user.userId, email: user.email, fullName: user.fullName,
+    tenantId: membership.tenant.id, tenantName: membership.tenant.name,
+    tenantSlug: membership.tenant.slug, role: membership.role,
+    inviteCode: membership.inviteCode,
   };
 }

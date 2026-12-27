@@ -1,4 +1,4 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
+import type { VercelRequest, VercelResponse } from "../lib/http-types";
 import { CONFIG } from "../lib/config";
 import {
   getRequestPath,
@@ -29,6 +29,7 @@ import {
   handleUploadFile,
 } from "../lib/handlers/files";
 import { handleShareDownload } from "../lib/handlers/share";
+import { handlePrepareUpload, handleCompleteUpload } from "../lib/handlers/uploads";
 
 // Disable Vercel's default body parser so multipart/form-data streams cleanly
 export const config = {
@@ -125,6 +126,14 @@ export default async function handler(
     }
     if (path === "/api/files" && method === "POST") {
       await handleUploadFile(req, res);
+      return;
+    }
+    if (path === "/api/uploads/prepare" && method === "POST") {
+      await handlePrepareUpload(req, res);
+      return;
+    }
+    if (path === "/api/uploads/complete" && method === "POST") {
+      await handleCompleteUpload(req, res);
       return;
     }
 

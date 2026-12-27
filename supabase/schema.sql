@@ -161,6 +161,7 @@ returns boolean
 language sql
 security definer
 stable
+set search_path = ''
 as $$
   select exists (
     select 1
@@ -169,6 +170,9 @@ as $$
       and user_id = auth.uid()
   );
 $$;
+alter function public.is_tenant_member(uuid) owner to postgres;
+revoke all on function public.is_tenant_member(uuid) from public, anon, authenticated;
+grant execute on function public.is_tenant_member(uuid) to authenticated, service_role;
 
 -- Tenants: members can read their own tenant
 drop policy if exists "tenants_select_member" on public.tenants;

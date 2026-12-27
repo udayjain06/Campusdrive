@@ -1,4 +1,4 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
+import type { VercelRequest, VercelResponse } from "./http-types";
 import Busboy from "busboy";
 import { CONFIG } from "./config";
 
@@ -42,6 +42,7 @@ export function sendJson(
 }
 
 export function handleError(res: VercelResponse, err: unknown): void {
+  if (res.headersSent) { res.destroy(); return; }
   if (err instanceof HttpError) {
     sendJson(res, err.status, {
       error: err.message,
@@ -50,10 +51,8 @@ export function handleError(res: VercelResponse, err: unknown): void {
     return;
   }
 
-  console.error("[CampusDrive Error]", err);
-  const message =
-    err instanceof Error ? err.message : "Internal server error";
-  sendJson(res, 500, { error: message });
+  console.error("[CampusDrive Error]", err instanceof Error ? err.name : "UnknownError");
+  sendJson(res, 500, { error: "An unexpected error occurred. Please retry." });
 }
 
 export function getRequestPath(req: VercelRequest): string {
@@ -103,7 +102,11 @@ export async function readJsonBody<T = Record<string, unknown>>(
 
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    chunks.push(buffer);
+    if (chunks.reduce((sum, part) => sum + part.length, 0) > 65536) {
+      throw new HttpError(413, "JSON request is too large.");
+    }
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {} as T;
@@ -112,6 +115,11 @@ export async function readJsonBody<T = Record<string, unknown>>(
   } catch {
     throw new HttpError(400, "Invalid JSON request body.");
   }
+}
+
+export function contentDisposition(name: string, inline = false): string {
+  const safe = name.replace(/[^\x20-\x7e]|["\\]/g, "_") || "file";
+  return `${inline ? "inline" : "attachment"}; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g, "%27")}`;
 }
 
 export interface ParsedFileUpload {

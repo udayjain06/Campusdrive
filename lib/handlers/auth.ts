@@ -1,319 +1,85 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
+import type { VercelRequest, VercelResponse } from "../http-types";
+import { randomBytes } from "crypto";
 import { CONFIG } from "../config";
-import { getPublicSupabaseConfig, getSupabaseAdmin } from "../supabase";
-import { requireUser, requireTenantContext } from "../auth";
+import { getPublicSupabaseConfig, getSupabaseAdmin, getSupabaseForToken } from "../supabase";
+import { loadMembership, requireUser, requireTenantContext } from "../auth";
 import { HttpError, readJsonBody, sendJson, slugify } from "../http";
-import {
-  generateInviteCode,
-  getTenantUsage,
-  logActivity,
-  recordUsageSnapshot,
-} from "../storage";
+import { generateInviteCode, getTenantUsage, logActivity, recordUsageSnapshot } from "../storage";
 
-export async function handlePublicConfig(
-  _req: VercelRequest,
-  res: VercelResponse
-): Promise<void> {
+export async function handlePublicConfig(_req: VercelRequest, res: VercelResponse) {
   const pub = getPublicSupabaseConfig();
   sendJson(res, 200, {
-    configured: pub.configured,
-    supabaseUrl: pub.supabaseUrl,
-    supabaseAnonKey: pub.supabaseAnonKey,
+    ...pub,
     parameters: {
-      quotaBytes: CONFIG.quotaBytes,
-      shareExpiryMinutes: CONFIG.shareExpiryMinutes,
-      versionsKept: CONFIG.versionsKept,
-      allowedExtensions: CONFIG.allowedExtensions,
+      quotaBytes: CONFIG.quotaBytes, shareExpiryMinutes: CONFIG.shareExpiryMinutes,
+      versionsKept: CONFIG.versionsKept, allowedExtensions: CONFIG.allowedExtensions,
       allowedTypesLabel: CONFIG.allowedTypesLabel,
     },
   });
 }
 
-export async function handleMe(
-  req: VercelRequest,
-  res: VercelResponse
-): Promise<void> {
+export async function handleMe(req: VercelRequest, res: VercelResponse) {
   const user = await requireUser(req);
-  const supabase = getSupabaseAdmin();
-
-  const { data: membership, error } = await supabase
-    .from("tenant_members")
-    .select(
-      `
-      role,
-      tenant_id,
-      tenants (
-        id,
-        name,
-        slug,
-        invite_code,
-        created_at
-      )
-    `
-    )
-    .eq("user_id", user.userId)
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-
-  if (error) {
-    throw new HttpError(500, `Failed to load membership: ${error.message}`);
-  }
-
-  if (!membership || !membership.tenants) {
-    sendJson(res, 200, {
-      user: {
-        id: user.userId,
-        email: user.email,
-        full_name: user.fullName,
-      },
-      tenant: null,
-      role: null,
-      usage: null,
-    });
+  const membership = await loadMembership(user);
+  const identity = { id: user.userId, email: user.email, full_name: user.fullName };
+  if (!membership) {
+    sendJson(res, 200, { user: identity, tenant: null, role: null, usage: null });
     return;
   }
-
-  const tenant = Array.isArray(membership.tenants)
-    ? membership.tenants[0]
-    : membership.tenants;
-  const usage = await getTenantUsage(tenant.id);
-
+  const usage = await getTenantUsage(membership.tenant.id);
   sendJson(res, 200, {
-    user: {
-      id: user.userId,
-      email: user.email,
-      full_name: user.fullName,
-    },
-    tenant: {
-      id: tenant.id,
-      name: tenant.name,
-      slug: tenant.slug,
-      created_at: tenant.created_at,
-      ...(membership.role === "owner" ? { invite_code: tenant.invite_code } : {}),
-    },
-    role: membership.role,
-    usage,
+    user: identity,
+    tenant: { ...membership.tenant, ...(membership.inviteCode ? { invite_code: membership.inviteCode } : {}) },
+    role: membership.role, usage,
   });
 }
 
-/**
- * POST /api/auth/signup-tenant
- * Authenticated user creates a new tenant and becomes its owner.
- */
-export async function handleCreateTenant(
-  req: VercelRequest,
-  res: VercelResponse
-): Promise<void> {
+function onboardingError(code?: string, message?: string): never {
+  if (message?.includes("membership_exists")) throw new HttpError(409, "Your account already belongs to a workspace.");
+  if (code === "P0002") throw new HttpError(404, "Invalid invite code. Check the code with your workspace owner.");
+  if (code === "22023") throw new HttpError(400, "Your account or workspace details are invalid.");
+  throw new HttpError(503, "Workspace setup is temporarily unavailable. Please retry.");
+}
+
+export async function handleCreateTenant(req: VercelRequest, res: VercelResponse) {
   const user = await requireUser(req);
-  const body = await readJsonBody<{ tenantName?: string; fullName?: string }>(req);
-
-  const tenantName = (body.tenantName || "").trim();
-  if (tenantName.length < 2 || tenantName.length > 80) {
-    throw new HttpError(
-      400,
-      "Tenant name must be between 2 and 80 characters."
-    );
+  const body = await readJsonBody<{ tenantName?: unknown }>(req);
+  const name = typeof body.tenantName === "string" ? body.tenantName.trim() : "";
+  if (name.length < 2 || name.length > 80) throw new HttpError(400, "Workspace name must be between 2 and 80 characters.");
+  const client = getSupabaseForToken(user.token);
+  let id: string | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data, error } = await client.rpc("campusdrive_create_tenant", {
+      p_name: name, p_slug: `${slugify(name)}-${randomBytes(6).toString("hex")}`, p_invite_code: generateInviteCode(),
+    });
+    if (!error) { id = data as string; break; }
+    if (error.code !== "23505") onboardingError(error.code, error.message);
   }
-
-  const supabase = getSupabaseAdmin();
-
-  // Check if user already belongs to a tenant
-  const { data: existing } = await supabase
-    .from("tenant_members")
-    .select("tenant_id")
-    .eq("user_id", user.userId)
-    .limit(1)
-    .maybeSingle();
-
-  if (existing) {
-    throw new HttpError(
-      409,
-      "Your account already belongs to a tenant."
-    );
-  }
-
-  const baseSlug = slugify(tenantName);
-  const randomSuffix = Math.random().toString(36).slice(2, 6);
-  const slug = `${baseSlug}-${randomSuffix}`;
-  const inviteCode = generateInviteCode();
-
-  const { data: tenant, error: tenantErr } = await supabase
-    .from("tenants")
-    .insert({
-      name: tenantName,
-      slug,
-      invite_code: inviteCode,
-    })
-    .select("id, name, slug, invite_code, created_at")
-    .single();
-
-  if (tenantErr || !tenant) {
-    throw new HttpError(
-      500,
-      `Failed to create tenant: ${tenantErr?.message || "Unknown error"}`
-    );
-  }
-
-  const displayName = (body.fullName || user.fullName || "").trim();
-
-  const { error: memberErr } = await supabase.from("tenant_members").insert({
-    tenant_id: tenant.id,
-    user_id: user.userId,
-    email: user.email,
-    full_name: displayName,
-    role: "owner",
-  });
-
-  if (memberErr) {
-    await supabase.from("tenants").delete().eq("id", tenant.id);
-    throw new HttpError(
-      500,
-      `Failed to assign tenant owner: ${memberErr.message}`
-    );
-  }
-
-  await logActivity({
-    tenantId: tenant.id,
-    userId: user.userId,
-    userEmail: user.email,
-    action: "tenant_created",
-    details: { tenant_name: tenant.name },
-  });
-
-  await recordUsageSnapshot(tenant.id);
-
-  sendJson(res, 201, {
-    tenant: {
-      id: tenant.id,
-      name: tenant.name,
-      slug: tenant.slug,
-      invite_code: tenant.invite_code,
-      created_at: tenant.created_at,
-    },
-    role: "owner",
-  });
+  if (!id) throw new HttpError(503, "Could not generate a workspace identifier. Please retry.");
+  await logActivity({ tenantId: id, userId: user.userId, userEmail: user.email,
+    action: "tenant_created", details: { tenant_name: name } });
+  await recordUsageSnapshot(id);
+  sendJson(res, 201, { tenant_id: id, role: "owner" });
 }
 
-/**
- * POST /api/auth/join-tenant
- * Authenticated user joins an existing tenant using its invite code as a member.
- */
-export async function handleJoinTenant(
-  req: VercelRequest,
-  res: VercelResponse
-): Promise<void> {
+export async function handleJoinTenant(req: VercelRequest, res: VercelResponse) {
   const user = await requireUser(req);
-  const body = await readJsonBody<{ inviteCode?: string; fullName?: string }>(req);
-
-  const inviteCode = (body.inviteCode || "").trim().toUpperCase();
-  if (!inviteCode) {
-    throw new HttpError(400, "Invite code is required.");
-  }
-
-  const supabase = getSupabaseAdmin();
-
-  const { data: existing } = await supabase
-    .from("tenant_members")
-    .select("tenant_id")
-    .eq("user_id", user.userId)
-    .limit(1)
-    .maybeSingle();
-
-  if (existing) {
-    throw new HttpError(
-      409,
-      "Your account already belongs to a tenant."
-    );
-  }
-
-  const { data: tenant, error: tenantErr } = await supabase
-    .from("tenants")
-    .select("id, name, slug, created_at")
-    .eq("invite_code", inviteCode)
-    .maybeSingle();
-
-  if (tenantErr) {
-    throw new HttpError(500, `Failed to verify invite code: ${tenantErr.message}`);
-  }
-  if (!tenant) {
-    throw new HttpError(
-      404,
-      "Invalid invite code. Check the code with your club or department owner."
-    );
-  }
-
-  const displayName = (body.fullName || user.fullName || "").trim();
-
-  const { error: memberErr } = await supabase.from("tenant_members").insert({
-    tenant_id: tenant.id,
-    user_id: user.userId,
-    email: user.email,
-    full_name: displayName,
-    role: "member",
-  });
-
-  if (memberErr) {
-    throw new HttpError(500, `Failed to join tenant: ${memberErr.message}`);
-  }
-
-  await logActivity({
-    tenantId: tenant.id,
-    userId: user.userId,
-    userEmail: user.email,
-    action: "member_joined",
-    details: { full_name: displayName, role: "member" },
-  });
-
-  sendJson(res, 200, {
-    tenant: {
-      id: tenant.id,
-      name: tenant.name,
-      slug: tenant.slug,
-      created_at: tenant.created_at,
-    },
-    role: "member",
-  });
+  const body = await readJsonBody<{ inviteCode?: unknown }>(req);
+  const code = typeof body.inviteCode === "string" ? body.inviteCode.trim().toUpperCase() : "";
+  if (!code || code.length > 100) throw new HttpError(400, "A valid invite code is required.");
+  const { data: id, error } = await getSupabaseForToken(user.token)
+    .rpc("campusdrive_join_tenant", { p_invite_code: code });
+  if (error) onboardingError(error.code, error.message);
+  await logActivity({ tenantId: id as string, userId: user.userId, userEmail: user.email, action: "member_joined" });
+  sendJson(res, 200, { tenant_id: id, role: "member" });
 }
 
-/**
- * POST /api/tenants/:id/invite/rotate
- * Owner-only endpoint to regenerate the tenant invite code.
- */
-export async function handleRotateInvite(
-  req: VercelRequest,
-  res: VercelResponse,
-  tenantId: string
-): Promise<void> {
+export async function handleRotateInvite(req: VercelRequest, res: VercelResponse, tenantId: string) {
   const ctx = await requireTenantContext(req);
-  if (ctx.tenantId !== tenantId) {
-    throw new HttpError(403, "Access denied: cannot modify another tenant.");
-  }
-  if (ctx.role !== "owner") {
-    throw new HttpError(403, "Only the tenant owner can rotate the invite code.");
-  }
-
-  const supabase = getSupabaseAdmin();
-  const newCode = generateInviteCode();
-
-  const { data, error } = await supabase
-    .from("tenants")
-    .update({ invite_code: newCode })
-    .eq("id", ctx.tenantId)
-    .select("invite_code")
-    .single();
-
-  if (error || !data) {
-    throw new HttpError(500, `Failed to rotate invite code: ${error?.message}`);
-  }
-
-  await logActivity({
-    tenantId: ctx.tenantId,
-    userId: ctx.userId,
-    userEmail: ctx.email,
-    action: "invite_rotated",
-    details: {},
-  });
-
-  sendJson(res, 200, { invite_code: data.invite_code });
+  if (ctx.tenantId !== tenantId || ctx.role !== "owner") throw new HttpError(403, "Only the workspace owner can rotate its invite code.");
+  const code = generateInviteCode();
+  const { error } = await getSupabaseAdmin().from("tenants").update({ invite_code: code }).eq("id", ctx.tenantId);
+  if (error) throw new HttpError(503, "Unable to rotate the invite code. Please retry.");
+  await logActivity({ tenantId: ctx.tenantId, userId: ctx.userId, userEmail: ctx.email, action: "invite_rotated" });
+  sendJson(res, 200, { invite_code: code });
 }

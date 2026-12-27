@@ -1,9 +1,14 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
+import type { VercelRequest, VercelResponse } from "../http-types";
+import { Readable } from "stream";
+import { randomUUID } from "crypto";
+import { pipeline } from "stream/promises";
+import type { AuthContext } from "../types";
+import type { ParsedFileUpload } from "../http";
 import { CONFIG, isAllowedFileType } from "../config";
 import { getSupabaseAdmin } from "../supabase";
 import { requireTenantContext } from "../auth";
 import {
-  formatBytes,
+  contentDisposition,
   getQueryParam,
   HttpError,
   parseMultipartUpload,
@@ -116,228 +121,66 @@ export async function handleUploadFile(
 ): Promise<void> {
   const ctx = await requireTenantContext(req);
   const upload = await parseMultipartUpload(req);
+  sendJson(res, 201, await saveUpload(ctx, upload));
+}
 
-  const safeName = sanitizeFilename(upload.fields.name || upload.filename);
+export async function saveUpload(ctx: AuthContext, upload: ParsedFileUpload) {
+  const safeName = sanitizeFilename(upload.fields.name || upload.filename).slice(0, 255);
   const typeCheck = isAllowedFileType(safeName, upload.mimeType);
-
-  if (!typeCheck.allowed) {
-    throw new HttpError(
-      400,
-      `File type not allowed for "${safeName}". Allowed types: ${CONFIG.allowedTypesLabel}.`,
-      {
-        filename: safeName,
-        allowed_types: CONFIG.allowedExtensions,
-      }
-    );
-  }
-
+  if (!typeCheck.allowed) throw new HttpError(400, `File type not allowed. Allowed types: ${CONFIG.allowedTypesLabel}.`);
   const sizeBytes = upload.buffer.length;
-  if (sizeBytes === 0) {
-    throw new HttpError(400, "Cannot upload an empty file (0 bytes).");
+  if (!sizeBytes) throw new HttpError(400, "Cannot upload an empty file.");
+  if (sizeBytes > CONFIG.quotaBytes) throw new HttpError(413, "File exceeds the workspace quota.");
+  if (!matchesFileSignature(upload.buffer, typeCheck.ext)) {
+    throw new HttpError(400, "The file contents do not match its extension.");
   }
-
   const sha256 = computeSha256(upload.buffer);
-  const supabase = getSupabaseAdmin();
-
-  // Check if identical content already exists in THIS tenant (deduplication)
-  const { data: existingObj } = await supabase
-    .from("storage_objects")
-    .select("id, storage_path, size_bytes, ref_count")
-    .eq("tenant_id", ctx.tenantId)
-    .eq("sha256_hash", sha256)
-    .maybeSingle();
-
-  const deduplicated = Boolean(existingObj);
-  const additionalBytes = deduplicated ? 0 : sizeBytes;
-
-  // Enforce 15 MB quota with exact numbers
-  const usageBefore = await getTenantUsage(ctx.tenantId);
-  const projectedBytes = usageBefore.used_bytes + additionalBytes;
-
-  if (projectedBytes > CONFIG.quotaBytes) {
-    const overBy = projectedBytes - CONFIG.quotaBytes;
-    throw new HttpError(
-      413,
-      `Quota exceeded! Used: ${usageBefore.used_bytes} bytes (${formatBytes(usageBefore.used_bytes)}), ` +
-        `Remaining: ${usageBefore.remaining_bytes} bytes (${formatBytes(usageBefore.remaining_bytes)}), ` +
-        `Upload size: ${sizeBytes} bytes (${formatBytes(sizeBytes)}), ` +
-        `Quota limit: ${CONFIG.quotaBytes} bytes (${formatBytes(CONFIG.quotaBytes)}). ` +
-        `Exceeds quota by ${overBy} bytes (${formatBytes(overBy)}).`,
-      {
-        used_bytes: usageBefore.used_bytes,
-        remaining_bytes: usageBefore.remaining_bytes,
-        upload_bytes: sizeBytes,
-        quota_bytes: CONFIG.quotaBytes,
-        exceeds_by_bytes: overBy,
-      }
-    );
-  }
-
-  let storageObjectId: string;
-  let storagePath: string;
-
-  if (existingObj) {
-    storageObjectId = existingObj.id;
-    storagePath = existingObj.storage_path;
-  } else {
-    storagePath = `${ctx.tenantId}/${sha256}.${typeCheck.ext}`;
-
-    // Upload binary directly to private Supabase Storage bucket
-    const { error: storageErr } = await supabase.storage
-      .from(CONFIG.storageBucket)
-      .upload(storagePath, upload.buffer, {
-        contentType: typeCheck.canonicalMime,
-        upsert: true,
-      });
-
-    if (storageErr) {
-      throw new HttpError(
-        500,
-        `Failed to upload file to cloud object storage: ${storageErr.message}`
-      );
-    }
-
-    const { data: insertedObj, error: objErr } = await supabase
-      .from("storage_objects")
-      .insert({
-        tenant_id: ctx.tenantId,
-        sha256_hash: sha256,
-        storage_path: storagePath,
-        size_bytes: sizeBytes,
-        mime_type: typeCheck.canonicalMime,
-        ref_count: 1,
-      })
-      .select("id")
-      .single();
-
-    if (objErr || !insertedObj) {
-      throw new HttpError(
-        500,
-        `Failed to record storage object metadata: ${objErr?.message}`
-      );
-    }
-    storageObjectId = insertedObj.id;
-  }
-
-  // Upsert logical file entry (same name in same tenant -> new version)
-  const { data: existingFile } = await supabase
-    .from("files")
-    .select("id, latest_version_number")
-    .eq("tenant_id", ctx.tenantId)
-    .eq("name", safeName)
-    .maybeSingle();
-
-  let fileId: string;
-  let nextVersion: number;
-
-  if (existingFile) {
-    fileId = existingFile.id;
-    nextVersion = Number(existingFile.latest_version_number) + 1;
-  } else {
-    nextVersion = 1;
-    const { data: newFile, error: fileErr } = await supabase
-      .from("files")
-      .insert({
-        tenant_id: ctx.tenantId,
-        name: safeName,
-        latest_version_number: 0,
-        created_by: ctx.userId,
-        created_by_email: ctx.email,
-      })
-      .select("id")
-      .single();
-
-    if (fileErr || !newFile) {
-      throw new HttpError(
-        500,
-        `Failed to create file record: ${fileErr?.message}`
-      );
-    }
-    fileId = newFile.id;
-  }
-
-  const { data: newVersion, error: verErr } = await supabase
-    .from("file_versions")
-    .insert({
-      file_id: fileId,
-      tenant_id: ctx.tenantId,
-      version_number: nextVersion,
-      storage_object_id: storageObjectId,
-      original_filename: safeName,
-      mime_type: typeCheck.canonicalMime,
-      size_bytes: sizeBytes,
-      sha256_hash: sha256,
-      uploaded_by: ctx.userId,
-      uploaded_by_email: ctx.email,
-    })
-    .select(
-      "id, version_number, mime_type, size_bytes, sha256_hash, uploaded_by_email, created_at"
-    )
-    .single();
-
-  if (verErr || !newVersion) {
-    throw new HttpError(
-      500,
-      `Failed to create file version: ${verErr?.message}`
-    );
-  }
-
-  // Update file pointer
-  await supabase
-    .from("files")
-    .update({
-      latest_version_number: nextVersion,
-      current_version_id: newVersion.id,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", fileId)
-    .eq("tenant_id", ctx.tenantId);
-
-  // Sync ref_count if deduplicated
-  await syncAndCleanupStorageObject(storageObjectId);
-
-  // Enforce version retention (keep latest 3)
-  const prunedCount = await pruneOldVersions({
-    fileId,
-    tenantId: ctx.tenantId,
-    fileName: safeName,
-    userId: ctx.userId,
-    userEmail: ctx.email,
+  const db = getSupabaseAdmin();
+  // A unique path makes it safe to remove the staged object when deduplication wins.
+  const path = `${ctx.tenantId}/${sha256}-${randomUUID()}.${typeCheck.ext}`;
+  const { error: uploadError } = await db.storage.from(CONFIG.storageBucket)
+    .upload(path, upload.buffer, { contentType: typeCheck.canonicalMime, upsert: false });
+  if (uploadError) throw new HttpError(503, "Cloud storage upload failed. Please retry.");
+  const { data, error } = await db.rpc("campusdrive_register_upload", {
+    p_tenant: ctx.tenantId, p_user: ctx.userId, p_name: safeName, p_hash: sha256,
+    p_size: sizeBytes, p_mime: typeCheck.canonicalMime, p_path: path,
   });
+  if (error || !data) {
+    // A PostgreSQL error confirms rollback. Network errors may have committed.
+    if (error?.code && /^[0-9A-Z]{5}$/.test(error.code)) {
+      await db.storage.from(CONFIG.storageBucket).remove([path]);
+    }
+    if (error?.message.includes("quota_exceeded")) throw new HttpError(413, "Workspace storage quota exceeded.");
+    if (error?.code === "42501") throw new HttpError(403, "Workspace membership required.");
+    throw new HttpError(503, "Unable to register the file. Please retry.");
+  }
+  const result = data as { file_id: string; version_id: string; version_number: number; deduplicated: boolean };
+  if (result.deduplicated) await db.storage.from(CONFIG.storageBucket).remove([path]);
+  let prunedCount = 0;
+  try {
+    prunedCount = await pruneOldVersions({ fileId: result.file_id, tenantId: ctx.tenantId,
+      fileName: safeName, userId: ctx.userId, userEmail: ctx.email });
+    await logActivity({ tenantId: ctx.tenantId, userId: ctx.userId, userEmail: ctx.email,
+      action: "upload", fileId: result.file_id, fileName: safeName,
+      details: { version: result.version_number, size_bytes: sizeBytes,
+        deduplicated: result.deduplicated, pruned_old_versions: prunedCount } });
+    await recordUsageSnapshot(ctx.tenantId);
+  } catch { console.warn("[CampusDrive] Post-upload maintenance failed."); }
+  let usage = null;
+  try { usage = await getTenantUsage(ctx.tenantId); } catch { /* File is already committed. */ }
+  return { file: { id: result.file_id, name: safeName, version_number: result.version_number,
+    current_version_id: result.version_id, size_bytes: sizeBytes, mime_type: typeCheck.canonicalMime,
+    sha256_hash: sha256, deduplicated: result.deduplicated, pruned_old_versions: prunedCount,
+    created_at: new Date().toISOString() }, usage };
+}
 
-  await logActivity({
-    tenantId: ctx.tenantId,
-    userId: ctx.userId,
-    userEmail: ctx.email,
-    action: "upload",
-    fileId,
-    fileName: safeName,
-    details: {
-      version: nextVersion,
-      size_bytes: sizeBytes,
-      deduplicated,
-      pruned_old_versions: prunedCount,
-    },
-  });
-
-  await recordUsageSnapshot(ctx.tenantId);
-  const usageAfter = await getTenantUsage(ctx.tenantId);
-
-  sendJson(res, 201, {
-    file: {
-      id: fileId,
-      name: safeName,
-      version_number: nextVersion,
-      current_version_id: newVersion.id,
-      size_bytes: sizeBytes,
-      mime_type: typeCheck.canonicalMime,
-      sha256_hash: sha256,
-      deduplicated,
-      pruned_old_versions: prunedCount,
-      created_at: newVersion.created_at,
-    },
-    usage: usageAfter,
-  });
+/** Basic format checks complement extension and MIME validation. */
+export function matchesFileSignature(buffer: Buffer, ext: string): boolean {
+  if (ext === "pdf") return buffer.subarray(0, 1024).includes(Buffer.from("%PDF-"));
+  if (ext === "png") return buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+  if (ext === "jpg" || ext === "jpeg") return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (ext === "docx") return buffer.subarray(0, 4).equals(Buffer.from([0x50,0x4b,0x03,0x04]));
+  return false;
 }
 
 /**
@@ -617,20 +460,15 @@ export async function handleDownloadFile(
     },
   });
 
-  const buffer = Buffer.from(await blob.arrayBuffer());
-  const disposition = isPreview ? "inline" : "attachment";
-  const safeHeaderName = file.name.replace(/"/g, "");
-
   setCorsHeaders(res);
   res.statusCode = 200;
   res.setHeader("Content-Type", version.mime_type || "application/octet-stream");
   res.setHeader(
     "Content-Disposition",
-    `${disposition}; filename="${safeHeaderName}"`
+    contentDisposition(file.name, isPreview)
   );
-  res.setHeader("Content-Length", String(buffer.length));
   res.setHeader("Cache-Control", "no-store");
-  res.end(buffer);
+  await pipeline(Readable.from(blob.stream() as unknown as AsyncIterable<Uint8Array>), res);
 }
 
 /**

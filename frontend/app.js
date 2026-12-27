@@ -13,6 +13,7 @@
     selectedFile: null,
     shareTimer: null,
     previewObjectUrl: null,
+    refreshPromise: null,
   };
 
   // --- DOM Helpers ---
@@ -21,6 +22,7 @@
   function showOnly(viewId) {
     [
       "view-loading",
+      "view-error",
       "view-unconfigured",
       "view-auth",
       "view-onboarding",
@@ -93,10 +95,28 @@
     }
   }
 
+  function showLoadError(message) {
+    $("load-error-message").textContent = message || "Please retry in a moment.";
+    $("btn-error-signout").classList.toggle("hidden", !state.session);
+    showOnly("view-error");
+  }
+
+  async function timedFetch(url, options = {}, timeout = 30000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } catch {
+      throw new Error("Connection failed or timed out. Please retry.");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // --- Supabase Auth REST helpers (uses public anon key only) ---
   async function supabaseAuthRequest(path, payload) {
     const url = `${state.config.supabaseUrl}${path}`;
-    const res = await fetch(url, {
+    const res = await timedFetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -106,28 +126,37 @@
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(
+      const error = new Error(
         data.error_description || data.msg || data.error || "Authentication failed."
       );
+      error.status = res.status;
+      throw error;
     }
     return data;
   }
 
   async function refreshSupabaseSession() {
     if (!state.session?.refresh_token) return false;
-    try {
-      const data = await supabaseAuthRequest(
-        "/auth/v1/token?grant_type=refresh_token",
-        { refresh_token: state.session.refresh_token }
-      );
-      if (data.access_token) {
-        saveSession(data);
-        return true;
+    if (state.refreshPromise) return state.refreshPromise;
+    const refreshToken = state.session.refresh_token;
+    state.refreshPromise = (async () => {
+      try {
+        const data = await supabaseAuthRequest("/auth/v1/token?grant_type=refresh_token",
+          { refresh_token: refreshToken });
+        if (data.access_token && state.session?.refresh_token === refreshToken) {
+          saveSession(data);
+          return true;
+        }
+      } catch (error) {
+        if ([400, 401, 403].includes(error.status)) {
+          if (state.session?.refresh_token === refreshToken) saveSession(null);
+          return false;
+        }
+        throw error;
       }
-    } catch {
-      saveSession(null);
-    }
-    return false;
+      return false;
+    })().finally(() => { state.refreshPromise = null; });
+    return state.refreshPromise;
   }
 
   // --- Backend API Fetch Wrapper ---
@@ -136,7 +165,8 @@
     if (state.session?.access_token) {
       headers.set("Authorization", `Bearer ${state.session.access_token}`);
     }
-    const res = await fetch(path, { ...options, headers });
+    const res = await timedFetch(path, { ...options, headers },
+      path === "/api/uploads/complete" ? 65000 : 30000);
     if (res.status === 401 && !retried && state.session?.refresh_token) {
       const refreshed = await refreshSupabaseSession();
       if (refreshed) {
@@ -160,12 +190,12 @@
 
   // --- App Bootstrap ---
   async function init() {
-    bindEvents();
     try {
-      const res = await fetch("/api/auth/config");
+      const res = await timedFetch("/api/auth/config");
+      if (!res.ok) throw new Error("Configuration could not be loaded.");
       state.config = await res.json();
     } catch {
-      showOnly("view-unconfigured");
+      showLoadError("CampusDrive configuration could not be loaded. Please retry.");
       return;
     }
 
@@ -181,7 +211,13 @@
       return;
     }
 
-    await loadMeAndRoute();
+    try {
+      if (state.session.expires_at && state.session.expires_at * 1000 < Date.now() + 30000) {
+        await refreshSupabaseSession();
+      }
+      if (!state.session) { showOnly("view-auth"); return; }
+      await loadMeAndRoute();
+    } catch (error) { showLoadError(error.message); }
   }
 
   async function loadMeAndRoute() {
@@ -211,32 +247,57 @@
       await refreshDashboard();
     } catch (err) {
       if (err.status === 401) {
-        saveSession(null);
-        $("topbar-actions").classList.add("hidden");
-        showOnly("view-auth");
+        endLocalSession();
         return;
       }
-      showToast(err.message, "error");
+      showLoadError(err.message);
     }
   }
 
   async function refreshDashboard() {
-    try {
-      const [filesRes, activityRes, membersRes] = await Promise.all([
+      const results = await Promise.allSettled([
         apiJson("/api/files"),
         apiJson(`/api/tenants/${state.tenant.id}/activity`),
         apiJson(`/api/tenants/${state.tenant.id}/members`),
       ]);
+      if (results[0].status === "fulfilled") {
+        const filesRes = results[0].value;
+        state.files = filesRes.files || [];
+        state.usage = filesRes.usage || null;
+        renderUsage(state.usage);
+        renderFiles(state.files);
+      }
+      if (results[1].status === "fulfilled") renderActivity(results[1].value.activity || []);
+      if (results[2].status === "fulfilled") renderMembers(results[2].value.members || []);
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) {
+        if (failure.reason.status === 401) { endLocalSession(); return; }
+        showToast(`${failure.reason.message} Use Refresh to try again.`, "error");
+      }
+  }
 
-      state.files = filesRes.files || [];
-      state.usage = filesRes.usage || null;
+  function endLocalSession() {
+    saveSession(null);
+    state.user = null;
+    state.tenant = null;
+    state.role = null;
+    state.usage = null;
+    state.files = [];
+    state.selectedFile = null;
+    $("topbar-actions").classList.add("hidden");
+    showOnly("view-auth");
+  }
 
-      renderUsage(state.usage);
-      renderFiles(state.files);
-      renderActivity(activityRes.activity || []);
-      renderMembers(membersRes.members || []);
-    } catch (err) {
-      showToast(err.message, "error");
+  async function signOut() {
+    const token = state.session?.access_token;
+    endLocalSession();
+    if (token && state.config) {
+      try {
+        await timedFetch(`${state.config.supabaseUrl}/auth/v1/logout?scope=local`, {
+          method: "POST", headers: { apikey: state.config.supabaseAnonKey, Authorization: `Bearer ${token}` },
+          keepalive: true,
+        });
+      } catch { /* Local sign-out still succeeds when the network is unavailable. */ }
     }
   }
 
@@ -642,12 +703,12 @@
     });
 
     // Logout
-    $("btn-logout").addEventListener("click", () => {
-      saveSession(null);
-      state.user = null;
-      state.tenant = null;
-      $("topbar-actions").classList.add("hidden");
-      showOnly("view-auth");
+    $("btn-logout").addEventListener("click", signOut);
+    $("btn-error-signout").addEventListener("click", signOut);
+    $("btn-retry-load").addEventListener("click", () => {
+      showOnly("view-loading");
+      if (state.config?.configured && state.session) loadMeAndRoute();
+      else init();
     });
 
     // Create tenant
@@ -753,11 +814,23 @@
       $("btn-upload").textContent = "Uploading…";
 
       try {
-        const fd = new FormData();
-        fd.append("file", state.selectedFile);
-        const res = await apiJson("/api/files", {
+        const file = state.selectedFile;
+        const prepared = await apiJson("/api/uploads/prepare", {
           method: "POST",
-          body: fd,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: file.name, mimeType: file.type, size: file.size }),
+        });
+        if (new URL(prepared.signedUrl).origin !== new URL(state.config.supabaseUrl).origin) {
+          throw new Error("Storage returned an unexpected upload address.");
+        }
+        const uploaded = await timedFetch(prepared.signedUrl, {
+          method: "PUT", headers: { "Content-Type": prepared.mimeType, apikey: state.config.supabaseAnonKey },
+          body: file,
+        }, 120000);
+        if (!uploaded.ok) throw new Error("Storage upload failed. Please retry.");
+        const res = await apiJson("/api/uploads/complete", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uploadId: prepared.uploadId }),
         });
 
         const f = res.file;
@@ -842,5 +915,12 @@
     });
   }
 
+  window.addEventListener("storage", (event) => {
+    if (event.key !== SESSION_KEY && event.key !== null) return;
+    state.session = loadSession();
+    if (!state.session) endLocalSession();
+    else if (state.config?.configured) loadMeAndRoute();
+  });
+  bindEvents();
   init();
 })();

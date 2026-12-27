@@ -1,4 +1,4 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
+import type { VercelRequest, VercelResponse } from "../http-types";
 import { getSupabaseAdmin } from "../supabase";
 import { requireTenantContext } from "../auth";
 import { getQueryParam, HttpError, sendJson } from "../http";

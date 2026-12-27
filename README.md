@@ -67,7 +67,7 @@ flowchart LR
    ```bash
    npm install
    ```
-2. Create a Supabase project (free tier), open the SQL Editor, and run [`supabase/schema.sql`](supabase/schema.sql).
+2. For a new Supabase project, run [`supabase/schema.sql`](supabase/schema.sql) in the SQL Editor, then run the migration below. For an existing project, run only the migration.
 3. Copy `.env.example` to `.env.local` and fill in your credentials:
    - `SUPABASE_URL`
    - `SUPABASE_ANON_KEY`
@@ -75,6 +75,16 @@ flowchart LR
    - `SUPABASE_STORAGE_BUCKET` (default: `campusdrive-files`)
    - `VERCEL_GIT_COMMIT_SHA` (auto-populated by Vercel in production)
 4. Deploy with Vercel (`vercel`) or test locally with `vercel dev`.
+
+### Authentication migration and deployment
+
+Before deploying this version, run [`supabase/migrations/202612270001_auth_membership.sql`](supabase/migrations/202612270001_auth_membership.sql) as `postgres` in the Supabase SQL Editor. The script is transactional and can be rerun. It preserves existing accounts and tenant data. It updates grants and RLS, adds transactional onboarding and upload registration functions, and makes the storage bucket private. Review the [read-only diagnostics](supabase/diagnostics/auth_membership.sql) before and after applying it. Do not rerun the original schema on an existing database.
+
+The server verifies each access token with Supabase Auth and reads memberships through a request-scoped client. Administrative credentials stay on the server. Workspace creation and joining are serialized per user and committed atomically. Users without a membership see onboarding. The dashboard offers a retry when membership loading fails.
+
+Uploads use a short-lived signed storage URL and a server-side completion step. The server checks the file size and format, computes the hash, and registers the file and version in a transaction. Temporary upload reservations are cleaned opportunistically when another upload starts. For regular cleanup during periods of low traffic, arrange a scheduled server-side cleanup of expired reservations and their storage objects. Storage access to the private bucket is restricted to the server and signed URLs.
+
+Run `npm run check` for TypeScript, ESLint, local automated tests, and the production server bundle. Tests use a local PostgreSQL WASM instance and mocked Auth, API and browser requests. They do not contact production Supabase. Set the four environment variables in the Vercel project and verify the deployed commit with `/health`. Never commit `.env.local`.
 
 ### API Endpoints
 | Method | Path | Auth | Description |
@@ -86,6 +96,8 @@ flowchart LR
 | `POST` | `/api/auth/join-tenant` | Bearer JWT | Joins an existing tenant using an invite code as `member` |
 | `GET` | `/api/files` | Bearer JWT | Lists all files in the caller's tenant |
 | `POST` | `/api/files` | Bearer JWT | Uploads a file (`multipart/form-data`), enforces type/quota/dedup/versioning |
+| `POST` | `/api/uploads/prepare` | Bearer JWT | Authorizes a signed storage upload |
+| `POST` | `/api/uploads/complete` | Bearer JWT | Validates and registers a signed upload |
 | `GET` | `/api/files/{id}` | Bearer JWT | Returns file metadata and versions (tenant-isolated) |
 | `DELETE` | `/api/files/{id}` | Bearer JWT | Deletes file, versions, and frees unreferenced storage immediately |
 | `GET` | `/api/files/{id}/download` | Bearer JWT | Streams file (`?versionId=...&preview=1` supported) |
